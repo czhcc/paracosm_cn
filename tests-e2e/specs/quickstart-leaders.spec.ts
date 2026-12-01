@@ -54,10 +54,12 @@ for (const viewport of [phone, desktop]) {
   }
 }
 
-test('the hint below Write your own is at least 15 px on a phone', async ({ page }) => {
+test('the Digital twin tab\'s hint is at least 15 px on a phone', async ({ page }) => {
   await openRun(page, phone, 'light');
+  // The twin card sits on Run's Digital twin tab, beside Simulation.
+  await page.getByRole('tab', { name: /^数字孪生/ }).click();
 
-  const hint = page.getByText(/^Define a subject \(patient, market segment/);
+  const hint = page.getByText(/^定义一个对象（如患者、细分市场/);
   await expect(hint).toBeVisible();
   expect(await hint.evaluate(node => parseFloat(getComputedStyle(node).fontSize))).toBeGreaterThanOrEqual(15);
 });

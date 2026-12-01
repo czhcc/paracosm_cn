@@ -10,11 +10,13 @@ import { openTab } from './frame.js';
 export const startKey = (page: Page): Locator => page.getByTestId('start-key');
 
 /** The Sim tab's empty state: no run on the page. */
-export const noRunOnPage = (page: Page): Locator => page.getByRole('heading', { name: 'No run yet.', exact: true });
+export const noRunOnPage = (page: Page): Locator => page.getByRole('heading', { name: '暂无运行。', exact: true });
 
-/** Opens the Run tab from any tab of the page. */
+/** Opens the Run tab from any tab of the page, on its Simulation tab, where Start is. */
 export async function openRunTab(page: Page): Promise<void> {
   await openTab(page, 'quickstart');
+  const simulation = page.locator('#run-tab-simulation');
+  if (await simulation.getAttribute('aria-selected') !== 'true') await simulation.click();
 }
 
 /** Opens the Run tab and presses Start once it can be pressed. */
