@@ -1,15 +1,17 @@
+import { StoredDataControls } from './StoredDataControls';
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useDashboardNavigation, useRunStart, useScenarioContext, useScenarioReady } from '../../App';
 import { useScenarioLabels } from '../../hooks/useScenarioLabels';
 import { leaderUnit, type ScenarioLabelsInput } from '../../hooks/useScenarioLabels.helpers';
 import { getActorColorVar } from '../../hooks/useGameState';
 import { ActorConfig, type ActorFormData } from './ActorConfig';
+import { actorForLaunch } from '../../run-payload';
 import { ScenarioEditor } from './ScenarioEditor';
 import { AdminTokenField } from './AdminTokenField';
 import { LoadPriorRunsCTA } from './LoadPriorRunsCTA';
 import { EventLogPanel } from '../log/EventLogPanel';
 import { SubTabNav } from '../shared/SubTabNav';
-import { getDashboardTabFromHref, resolveSetupRedirectHref, setSubTabUrlParam } from '../../tab-routing';
+import { createDashboardTabHref, getDashboardTabFromHref, resolveSetupRedirectHref, setSubTabUrlParam, settingsKeyFocusField, SETTINGS_KEY_REQUEST } from '../../tab-routing';
 import { emitLaunched, markScenarioSwitched, subscribeScenarioUpdates } from '../../scenario-sync';
 import type { SimEvent } from '../../hooks/useSSE';
 import {
@@ -27,7 +29,9 @@ import {
   writeActiveRunActors, writeTabKeyOverrides, type KeyOverrides,
 } from '../../hooks/useLastLaunchConfig';
 import type { ScenarioClientPayload } from '../../hooks/useScenario';
-import { hasSessionProviderKey, sessionProviderKeys } from './sessionProviderKeys';
+import { hasSessionProviderKey, sessionProviderKeys, visitorKeyTransportError } from './sessionProviderKeys';
+import { BACK_TO_RUN, KEY_SAVED_IN_TAB } from '../quickstart/first-screen/words';
+import { safeLocalStorage } from '../quickstart/first-screen/effectiveLaunch';
 import styles from './SettingsPanel.module.scss';
 
 type SettingsSubTab = 'config' | 'log';
@@ -117,13 +121,12 @@ function defaultLeader(idx: number, scenario: ScenarioLabelsInput): ActorFormDat
     name: `Actor ${slotLetter}`,
     archetype: COHORT_ARCHETYPES[idx] ?? 'The Strategist',
     unit: leaderUnit(scenario, idx),
-    instructions: '',
     hexaco: { ...DEFAULT_HEXACO },
   };
 }
 
 /** A leader as /setup stored it after the last launch (readActiveRunActors). */
-type StoredLeader = { name?: string; archetype?: string; unit?: string; instructions?: string; hexaco?: Record<string, number> };
+type StoredLeader = { aiAuthorship?: ActorFormData['aiAuthorship']; name?: string; archetype?: string; unit?: string; instructions?: string; description?: string; hexaco?: Record<string, number> };
 
 /**
  * The default preset's leaders. Server's projectScenarioForClient ships
@@ -171,6 +174,8 @@ function withPresetLeaders(
       archetype: preset.archetype,
       unit: keepUnit ? existing.unit : preset.unit ?? leaderUnit(scenario, idx),
       instructions: preset.instructions,
+      description: preset.description,
+      aiAuthorship: preset.aiAuthorship,
       hexaco: { ...preset.hexaco },
       ...edited,
     };
@@ -187,6 +192,9 @@ const MIN_ACTORS = 2;
 const MAX_ACTORS = 8;
 
 export interface SettingsPanelProps {
+  onClearLocal?: () => void;
+  onWipeServer?: () => void;
+  onOpenStoredData?: () => void;
   /** SSE events to feed the embedded EventLogPanel sub-tab. Optional
    *  so callers that don't care about Log (or mount Settings before the
    *  SSE pipe is ready) can omit it; the sub-tab just renders an empty
@@ -198,8 +206,63 @@ export interface SettingsPanelProps {
   initialSubTab?: SettingsSubTab;
 }
 
-export function SettingsPanel({ events = [], initialSubTab = 'config' }: SettingsPanelProps = {}) {
+/** Whether this page load already showed the field its address names. */
+let fragmentShown = false;
+
+/**
+ * The element id the page's address names, such as `key-openai` from the
+ * Run tab's add-key link. Hashes that hold parameters (`log=...`) name none.
+ */
+function fragmentId(): string | null {
+  try {
+    const id = decodeURIComponent(window.location.hash.slice(1));
+    return /^[A-Za-z][\w-]*$/.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Settings loads on demand, often after the browser looked for the
+ * address's target and found none: the panel shows that field itself once,
+ * when it renders.
+ */
+function useShowFragmentTarget() {
+  useEffect(() => {
+    const id = fragmentId();
+    if (fragmentShown || !id) return undefined;
+    const show = () => {
+      const target = document.getElementById(id);
+      if (!target) return false;
+      fragmentShown = true;
+      target.scrollIntoView({ block: 'center' });
+      return true;
+    };
+    if (show()) return undefined;
+    const watch = new MutationObserver(() => { if (show()) watch.disconnect(); });
+    watch.observe(document.body, { childList: true, subtree: true });
+    const stop = window.setTimeout(() => watch.disconnect(), 10_000);
+    return () => {
+      watch.disconnect();
+      window.clearTimeout(stop);
+    };
+  }, []);
+}
+
+export function SettingsPanel({ events = [], initialSubTab = 'config', onClearLocal, onWipeServer, onOpenStoredData }: SettingsPanelProps = {}) {
   const [subTab, setSubTab] = useState<SettingsSubTab>(initialSubTab);
+  const openAiField = useRef<HTMLInputElement>(null);
+  const anthropicField = useRef<HTMLInputElement>(null);
+  const focusedKeyField = useRef(false);
+  useEffect(() => {
+    if (focusedKeyField.current) return;
+    const named = settingsKeyFocusField(window.location.href);
+    const target = named === 'anthropic' ? anthropicField.current : named === 'openai' ? openAiField.current : null;
+    if (!target) return;
+    focusedKeyField.current = true;
+    target.focus();
+  }, [subTab]);
+  useShowFragmentTarget();
   // Persist sub-tab in the URL so refresh / shared links land back on
   // the user's last open panel. 'config' is the default — omit the
   // param for that case to keep the URL clean.
@@ -207,6 +270,18 @@ export function SettingsPanel({ events = [], initialSubTab = 'config' }: Setting
     setSubTab(next);
     setSubTabUrlParam(next === 'config' ? null : next);
   }, []);
+  // The header's status asks for the key field while this tab may already be
+  // open, on its form or on Event Log: show the form and focus the field. The
+  // ask is held while 清除我的密钥 disables the fields (below).
+  const [keyAsked, setKeyAsked] = useState(false);
+  useEffect(() => {
+    const ask = () => {
+      handleSubTabChange('config');
+      setKeyAsked(true);
+    };
+    window.addEventListener(SETTINGS_KEY_REQUEST, ask);
+    return () => window.removeEventListener(SETTINGS_KEY_REQUEST, ask);
+  }, [handleSubTabChange]);
   const scenario = useScenarioContext();
   const scenarioReady = useScenarioReady();
   const labels = useScenarioLabels();
@@ -220,11 +295,11 @@ export function SettingsPanel({ events = [], initialSubTab = 'config' }: Setting
   // then go in by one rule (withPresetLeaders), at once when the scenario
   // is already loaded (Settings opened from another tab) and when GET
   // /scenario answers after a fresh load, so both show the same form.
-  const persistedActors =
-    typeof window !== 'undefined' ? readActiveRunActors(window.localStorage) : null;
-  const [rosterScenarioId] = useState(() =>
-    typeof window !== 'undefined' ? readActiveRunScenarioId(window.localStorage) : null,
-  );
+  // Reading the property throws where the browser refuses storage, so it
+  // goes through safeLocalStorage and the form starts from the defaults.
+  const storage = safeLocalStorage();
+  const persistedActors = storage ? readActiveRunActors(storage) : null;
+  const [rosterScenarioId] = useState(() => (storage ? readActiveRunScenarioId(storage) : null));
   const [actors, setActors] = useState<ActorFormData[]>(() => {
     const count = Math.max(
       MIN_ACTORS,
@@ -237,7 +312,9 @@ export function SettingsPanel({ events = [], initialSubTab = 'config' }: Setting
         name: fallback.name,
         archetype: fallback.archetype ?? '',
         unit: fallback.unit ?? leaderUnit(scenario, idx),
-        instructions: fallback.instructions ?? '',
+        instructions: fallback.instructions,
+        description: fallback.description,
+        aiAuthorship: fallback.aiAuthorship,
         hexaco: { ...(fallback.hexaco ?? DEFAULT_HEXACO) },
       };
     });
@@ -327,6 +404,13 @@ export function SettingsPanel({ events = [], initialSubTab = 'config' }: Setting
   const [keyIdleMinutes, setKeyIdleMinutes] = useState<number | null>(null);
   const [forgettingKeys, setForgettingKeys] = useState(false);
   const [keyNotice, setKeyNotice] = useState('');
+  // The status's ask for the key field, once the field takes focus again.
+  useEffect(() => {
+    if (!keyAsked || forgettingKeys) return;
+    openAiField.current?.focus();
+    setKeyAsked(false);
+  }, [keyAsked, forgettingKeys]);
+  const transportNotice = visitorKeyTransportError();
 
   function updateKey(provider: keyof KeyOverrides, value: string) {
     const next = { ...keyOverrides, [provider]: value };
@@ -378,6 +462,13 @@ export function SettingsPanel({ events = [], initialSubTab = 'config' }: Setting
   // A key counts as the server reads it: a blank or masked value (`sk-...`)
   // is no key, so it neither unlocks the page nor is posted.
   const hasSessionLlmKey = hasSessionProviderKey(keyOverrides);
+  // Saved means this tab holds the provider keys the form shows: a write the
+  // browser refused leaves the old value, or none, behind.
+  const formProviderKeys = sessionProviderKeys(keyOverrides);
+  const tabProviderKeys = sessionProviderKeys(readTabKeyOverrides());
+  const savedProvider = hasSessionLlmKey
+    && tabProviderKeys.apiKey === formProviderKeys.apiKey
+    && tabProviderKeys.anthropicKey === formProviderKeys.anthropicKey;
   const hasEnvLlmKey = !!envKeys.openai || !!envKeys.anthropic;
   const canPickModels = hasSessionLlmKey || (!hostedDemo && hasEnvLlmKey);
   // `hasUserLlmKey` controls whether launch() attaches `config.models`.
@@ -446,11 +537,21 @@ export function SettingsPanel({ events = [], initialSubTab = 'config' }: Setting
 
   const launch = useCallback(async () => {
     if (!scenarioReady) return;
+    const keys: Record<string, unknown> = { ...sessionProviderKeys(keyOverrides) };
+    if (keyOverrides.serper) keys.serperKey = keyOverrides.serper;
+    if (keyOverrides.firecrawl) keys.firecrawlKey = keyOverrides.firecrawl;
+    if (keyOverrides.tavily) keys.tavilyKey = keyOverrides.tavily;
+    if (keyOverrides.cohere) keys.cohereKey = keyOverrides.cohere;
+    const transportError = visitorKeyTransportError(keys);
+    if (transportError) {
+      setStatus(transportError);
+      return;
+    }
     setLaunching(true);
     setStatus('Starting...');
     try {
       const config: Record<string, unknown> = {
-        actors: actors.map(a => ({ ...a, hexaco: a.hexaco })),
+        actors: actors.map(actorForLaunch),
         provider: effectiveProvider, turns, seed, startTime, timePerTurn: timePerTurn || undefined, population, liveSearch,
         activeDepartments: scenario.departments.map(d => d.id),
         economics: { profileId: effectiveEconomicsProfile },
@@ -470,13 +571,8 @@ export function SettingsPanel({ events = [], initialSubTab = 'config' }: Setting
       // header has names available during the SSE connect-and-replay
       // window. Without this, compiled-scenario runs render the
       // alphabetic placeholder until status:parallel lands.
-      writeActiveRunActors(window.localStorage, actors, scenario.id);
-      // Attach any user-provided key overrides (never sends .env values)
-      Object.assign(config, sessionProviderKeys(keyOverrides));
-      if (keyOverrides.serper) config.serperKey = keyOverrides.serper;
-      if (keyOverrides.firecrawl) config.firecrawlKey = keyOverrides.firecrawl;
-      if (keyOverrides.tavily) config.tavilyKey = keyOverrides.tavily;
-      if (keyOverrides.cohere) config.cohereKey = keyOverrides.cohere;
+      const launchStorage = safeLocalStorage();
+      if (launchStorage) writeActiveRunActors(launchStorage, actors, scenario.id);
       // Per-tier model overrides only apply when the user is paying. The
       // server enforces DEMO_MODELS otherwise, so sending these without a
       // key would be silently overwritten.
@@ -488,7 +584,7 @@ export function SettingsPanel({ events = [], initialSubTab = 'config' }: Setting
         headers: { 'Content-Type': 'application/json' },
         // Tier 2 Spec 2B: UI-initiated runs capture kernel snapshots
         // so every turn is fork-eligible from the Reports tab.
-        body: JSON.stringify({ ...config, captureSnapshots: true }),
+        body: JSON.stringify({ ...config, ...keys, captureSnapshots: true }),
       });
       const data = await res.json();
       if (res.status === 429) {
@@ -498,7 +594,7 @@ export function SettingsPanel({ events = [], initialSubTab = 'config' }: Setting
       }
       if (data.redirect) {
         // The server took the run: it replaces the Digital Twin views.
-        runStart(typeof data.runKey === 'string' ? data.runKey : undefined);
+        runStart(typeof data.runKey === 'string' ? data.runKey : undefined, hasSessionLlmKey);
         setStatus('运行中…');
         emitLaunched(window, data.visitorId);
         const targetHref = resolveSetupRedirectHref(window.location.href, data.redirect);
@@ -512,7 +608,7 @@ export function SettingsPanel({ events = [], initialSubTab = 'config' }: Setting
       setStatus(`Failed: ${err}`);
       setLaunching(false);
     }
-  }, [actors, turns, seed, startTime, timePerTurn, population, effectiveProvider, liveSearch, navigateTab, runStart, scenario, scenarioReady, keyOverrides, tierModels, hasUserLlmKey, effectiveEconomicsProfile]);
+  }, [actors, turns, seed, startTime, timePerTurn, population, effectiveProvider, liveSearch, navigateTab, runStart, scenario, scenarioReady, keyOverrides, tierModels, hasUserLlmKey, hasSessionLlmKey, effectiveEconomicsProfile]);
 
   const inputCls = (locked: boolean) =>
     [styles.input, locked ? styles.locked : ''].filter(Boolean).join(' ');
@@ -767,11 +863,11 @@ export function SettingsPanel({ events = [], initialSubTab = 'config' }: Setting
       </fieldset>
 
       {/* API Keys */}
-      <fieldset className={styles.fieldset}>
-        <legend style={SETTINGS_SECTION_HEADER_STYLE} className={styles.legend}>
+      <fieldset className={`${styles.fieldset} ${styles.keyGroup}`} data-testid="settings-key-group">
+        <legend className={styles.legend} data-text="heading">
           API 密钥
         </legend>
-        <div className={styles.keysIntro}>
+        <div className={styles.keysIntro} data-text="body">
           <p className={styles.keysIntroPara}>
             <strong className={styles.keysIntroBoldNeutral}>密钥使用顺序：</strong> 服务器先使用下方填写的当前标签页密钥，再使用服务器的 .env 配置。
           </p>
@@ -785,6 +881,7 @@ export function SettingsPanel({ events = [], initialSubTab = 'config' }: Setting
             <strong className={styles.keysIntroBoldRust}>尚未配置密钥？</strong> 如果会话和服务器 .env 都未配置模型服务密钥，仿真将无法运行。至少需要配置一个 OpenAI 或 Anthropic 密钥。
           </p>
         </div>
+        {transportNotice && <p role="status" className={styles.launchStatus}>{transportNotice}</p>}
         <div className={`responsive-grid-2 ${styles.grid2}`}>
           {([
             ['openai', 'OpenAI', "与 Anthropic 二选一，为指挥官、部门和事件导演提供模型能力。"],
@@ -795,12 +892,13 @@ export function SettingsPanel({ events = [], initialSubTab = 'config' }: Setting
             ['cohere', "Cohere（重排序）", "可选，对搜索结果进行重排序，改善引用质量。"],
           ] as const).map(([key, label, desc]) => (
             <div key={key}>
-              <label htmlFor={`key-${key}`} style={SETTINGS_LABEL_STYLE}>
+              <label htmlFor={`key-${key}`}>
                 {label}
                 {envKeys[key] && <span className={styles.keyEnvTag}>（使用 .env 配置）</span>}
               </label>
               <input
                 id={`key-${key}`}
+                ref={key === 'openai' ? openAiField : key === 'anthropic' ? anthropicField : undefined}
                 type="password"
                 autoComplete="off"
                 data-clarity-mask="True"
@@ -814,11 +912,19 @@ export function SettingsPanel({ events = [], initialSubTab = 'config' }: Setting
             </div>
           ))}
         </div>
-        <button type="button" className={styles.leaderAddBtn} disabled={forgettingKeys} onClick={forgetKeys}>
-          清除我的密钥
-        </button>
+        <div className={styles.keyActions}>
+          <button type="button" className={styles.leaderAddBtn} disabled={forgettingKeys} onClick={forgetKeys}>
+            清除我的密钥
+          </button>
+          {savedProvider && (
+            <div className={styles.savedKey}>
+              <span role="status">{KEY_SAVED_IN_TAB}</span>
+              <a className={styles.keyLink} href={createDashboardTabHref(window.location.href, 'quickstart')}>{BACK_TO_RUN}</a>
+            </div>
+          )}
+        </div>
         {keyNotice && <p className={styles.fieldHint} role="status">{keyNotice}</p>}
-        <div className={styles.keysIntro} data-testid="visitor-key-notes">
+        <div className={styles.keysIntro} data-testid="visitor-key-notes" data-text="body">
           <p className={styles.keysIntroPara}>使用自己的密钥运行时，费用按你与 OpenAI 或 Anthropic 的协议计入你的账户。</p>
           {keyIdleMinutes !== null && (
             <p className={styles.keysIntroPara}>每次启动运行或聊天时，密钥都会发送到服务器。使用期间仅保留在内存中，停止后最多保留 {keyIdleMinutes} 分钟，且始终不会写入磁盘或日志。</p>
@@ -888,6 +994,10 @@ export function SettingsPanel({ events = [], initialSubTab = 'config' }: Setting
           </legend>
           <AdminTokenField />
         </fieldset>
+      )}
+
+      {onClearLocal && (
+        <StoredDataControls onClearLocal={onClearLocal} onWipeServer={onWipeServer} onOpen={onOpenStoredData} />
       )}
 
       {/* Scenario Editor: create, import, export, compile. Its own

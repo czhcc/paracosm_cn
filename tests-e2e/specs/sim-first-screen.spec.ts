@@ -12,8 +12,8 @@
  *
  * The scenario line (feature 3):
  * - The scenario's name is the page's one h1, visible, under the mark
- *   SCENARIO; three sentences say what the AI leaders do, what Start does
- *   and what ends the run; one line of figures gives the run's people,
+ *   SCENARIO; the sentences describe the timelines and what makes them differ,
+ *   what Start does and what ends the run. A line of figures gives the run's people,
  *   departments, turns and events a turn, as the run will use them: the
  *   host's caps on a free run, the scenario's own on a visitor's key.
  * - Shapes of the final size stand until the scenario answers, and the
@@ -85,9 +85,8 @@
  *   (tests-e2e/support/cohort-replay-server.ts, port 3471), shows the track
  *   of one panel a leader, and the page does not scroll sideways.
  * - Under reduced motion a panel holds still between turns.
- * - Start is the one control that starts a new run: the RUN menu keeps its
- *   saved runs and Load from file, and the Sim tab's empty state offers no
- *   run and no tour.
+ * - Start is the one control that starts a new run: saved runs are in Library,
+ *   run files open in Studio, and the Sim tab's empty state offers no run or tour.
  * - No tour opens by itself on a first visit.
  *
  * How it works (feature 11):
@@ -120,9 +119,9 @@
  *   key and asks the server for nothing. A draft of 200 characters or more
  *   holds Start, with a link to the draft and a key that clears it.
  * - The fictional note stands under the leaders' heading row, the AI note
- *   and the adults note above Start's notice, and the foot ends the page:
- *   the adults line, the site's links in one row, Analytics choices and the
- *   licence line. The idle tab shows no status, dollar figure or token count.
+ *   above Start's notice, and the foot ends the page: the site's links in one
+ *   row, Analytics choices and the licence line. No age line on any screen:
+ *   the age terms sit in the landing's Terms section. The idle tab shows no status, dollar figure or token count.
  *
  * - Every word and glyph meets its figure, every row stays one row, and the
  *   automated check finds no WCAG 2.2 A or AA failure.
@@ -146,7 +145,10 @@
  * Each width and look saves pictures into test-pictures/sim-first-screen/,
  * which CI uploads.
  */
+import { readFileSync } from 'node:fs';
+import { compileScenario } from '../../src/engine/compiler/index.js';
 import { test, expect, type Browser, type BrowserContext, type Locator, type Page, type Route, type TestInfo } from '@playwright/test';
+import { openTab } from '../support/frame.js';
 import { FIRST_SCREEN, axeFindings, measureReadability, rowsOnOneRow } from '../support/first-screen-measure.js';
 import { spacingFaults } from '../support/readability.js';
 
@@ -163,8 +165,8 @@ const sizeAt = (width: number) => ({ width, height: width < 900 ? 844 : 900 });
 const PHONE = sizeAt(390);
 const WIDE = sizeAt(1440);
 
-/** The three sentences of a pair, with the fallback place phrase every scenario reads until scenarios name their place. */
-const PAIR_SENTENCES = '两位 AI 决策者各自遵循自己的指令，在此场景中运行6 回合。 点击开始，观看他们如何决策。 结束时将公布胜负及理由。';
+/** The sentences for a pair whose scenario names no place. */
+const PAIR_SENTENCES = 'Two runs of this scenario start from the same state and play for 6 turns, and an AI event director writes each run’s unscripted crises from what happens in it. Only the leader differs: its personality and its orders. Press Start to watch them decide. At the end, a verdict says who won and why.';
 /** A free run of Mars Genesis, under the hosted demo's caps of 30 people, 3 departments and 6 turns. */
 const FREE_FIGURES = '30 位成员 · 3 个部门 · 6 回合 · 每回合最多 2 个事件';
 /** The same figures as a screen reader reads them, as one sentence. */
@@ -173,7 +175,7 @@ const FREE_FIGURES_SPOKEN = '30 位成员，3 个部门，6 回合，每回合�
 const OWN_KEY_FIGURES = '100 位成员 · 5 个部门 · 6 回合 · 每回合最多 2 个事件';
 const DID_NOT_LOAD = 'The scenario did not load. Trying again.';
 const OFFLINE = 'You are offline. The scenario loads when you are back online.';
-const TITLE = '观看 AI 决策者运行同一场景 | Paracosm';
+const TITLE = '并排比较不同决策者运行同一场景 | Paracosm';
 
 /** Mars Genesis's two written leaders, with their six scores to two places in the order the cards draw them. */
 const ARIA = { place: '1', name: 'Aria Chen', title: 'The Visionary', scores: ['0.95', '0.35', '0.85', '0.55', '0.30', '0.65'] };
@@ -195,12 +197,12 @@ const COLONY_KEY = ['Department', 'Person', 'Featured person'];
 const NO_KEY_PEOPLE = 'This scenario names no key people. Its colony is drawn when the run starts.';
 /** The field's height at each width the panel is laid out for. */
 const FIELD_HEIGHTS: ReadonlyArray<readonly [number, number]> = [[320, 170], [390, 190], [600, 200], [1100, 250], [1440, 280]];
-const DESCRIPTION = '阅读每位 AI 决策者的指令和完整提示词，并排比较，再观看 2 至 300 位决策者逐回合运行同一场景。';
+const DESCRIPTION = '从相同的初始状态运行同一场景 2 至 300 次，逐回合比较分歧。AI 事件导演根据每次运行的发展编写突发事件。各次运行仅更换决策者，双人对照开始前可查看两位决策者的个性评分和指令。';
 
 let defined = 0;
 /**
  * A test of this spec: before its body runs, its context sends an internet
- * address of its own (198.51.100.n, three a test so each retry has its own).
+ * address of its own (three per test so each retry has its own).
  * Every test is a first visit: its browser holds nothing of an earlier one.
  */
 function screenTest(
@@ -209,7 +211,9 @@ function screenTest(
 ): void {
   const index = defined++;
   test(title, async ({ page, context, browser }, info) => {
-    await context.setExtraHTTPHeaders({ 'x-real-ip': `198.51.100.${1 + index * 3 + info.retry}` });
+    const offset = index * 3 + info.retry;
+    const network = offset < 254 ? '198.51.100' : '192.0.2';
+    await context.setExtraHTTPHeaders({ 'x-real-ip': `${network}.${1 + offset % 254}` });
     await body({ page, context, browser }, info);
   });
 }
@@ -605,6 +609,7 @@ interface WrittenLeader { name: string; archetype: string; hexaco: Record<string
 interface KeyPerson { name: string; department: string; role: string; specialization: string; age: number; featured: boolean }
 interface ScenarioAnswer {
   id: string;
+  setup: { defaultTurns: number };
   labels: Record<string, unknown>;
   presets: Array<{ id: string; leaders?: WrittenLeader[]; actors?: WrittenLeader[]; personnel?: KeyPerson[] }>;
 }
@@ -1552,12 +1557,13 @@ const FREE_SIZE_LINE = 'A free run has 2 leaders. With your own API key, a run c
 const CHOOSE_SIZE = 'Choose 2 to 300 leaders.';
 const SETTINGS_NOT_READ = 'The server’s settings could not be read. The server checks the size when you press Start.';
 const writesAll = (n: number) => `Paracosm writes all ${n} leaders from this scenario when the run starts, in place of these two.`;
-const cohortSentences = (n: number) => `${n} AI leaders each run this scenario for 6 turns, each under its own orders. Press Start to watch them decide. At the end, a report ranks them on morale, population and deaths.`;
+const cohortSentences = (n: number) => `${n} runs of this scenario start from the same state and play for 6 turns, and an AI event director writes each run’s unscripted crises from what happens in it. Only the leader differs: its personality and its orders. Press Start to watch them decide. At the end, a report ranks them on morale, population and deaths.`;
 const cohortCaption = (n: number) => `All ${n} colonies start with the same 100 people, these 5 among them. Each leader’s decisions make them diverge.`;
 
 const START_FREE = 'Start Mars Genesis: 6 turns, about 3 and a half minutes';
 const FREE_SECOND_LINE = '6 turns, about 3½ minutes';
 const FREE_RUN = 'This run is free: we pay for it.';
+const hostRunNotice = (turns = 6) => `${FREE_RUN} It runs on OpenAI (gpt-5.4-mini, gpt-5.4-nano) for ${turns} turns.`;
 const AI_AGENTS = 'The leaders are AI agents.';
 const AFTER_NO_SAVED_RUN = 'After that, add your own API key in Settings to run again today. Your provider bills you for those runs.';
 const OWN_KEY_NOTICE = 'This run uses your OpenAI API key, and your provider bills you. Runs on your key skip the daily limit and do not use your free runs. They are not held to this demo’s size, so they can be larger than the free run.';
@@ -1974,14 +1980,13 @@ screenTest('feature 10: Start on a free run', async ({ page }) => {
         expect(count.remaining).toBe(1);
         const ink = await tokenColour(page, '--text-1');
         const pays = notice.getByTestId('notice-pays');
-        await expect(pays).toHaveText(FREE_RUN);
+        await expect(pays).toHaveText(hostRunNotice());
         expect(await styleOf(pays)).toMatchObject({ size: 18, colour: ink });
         const counted = notice.getByTestId('notice-count');
         await expect(counted).toHaveText(`Free runs left today on your internet address: 1 of 1, shared by everyone using it. They reset at ${await clockTime(page, count.resetAt)}. A new run or a fork uses one.`);
         await expect(counted).toHaveAttribute('role', 'status');
         await expect(notice.getByTestId('notice-after')).toHaveText(AFTER_NO_SAVED_RUN);
-        // No sentence names a provider yet, and no dollar or token figure shows on a free run.
-        await expect(notice).not.toContainText('It runs on');
+        // No dollar or token figure shows on a free run.
         await expect(root).not.toContainText('USD');
         // A sample scenario's own name in the paste form's menu is no figure of a run's cost.
         expect(await wordsOf(root)).not.toContain('$');
@@ -2170,10 +2175,10 @@ screenTest('feature 10: own key and self-hosted', async ({ page }) => {
         await expect(key).toBeEnabled();
         await scrollToBandPlace(root);
         await expect(notice.getByTestId('notice-pays')).toHaveText(OWN_KEY_NOTICE);
-        // A run on the visitor's key counts no free run, and a pair shows no estimate.
+        // A run on the visitor's key counts no free run.
         await expect(notice.getByTestId('notice-count')).toHaveCount(0);
         await expect(notice).not.toContainText('Free runs left');
-        await expect(root.getByTestId('start-estimate')).toHaveCount(0);
+        await expect(root.getByTestId('start-estimate')).toContainText('about 1.30 USD on your key');
         await expect(runLine.getByTestId('run-end')).toHaveText('Verdict');
         expect(await measureReadability(page)).toEqual([]);
         await picture(page, `start-own-key-${size.width}-${look}`);
@@ -2409,7 +2414,7 @@ screenTest('feature 10: the bar and the band', async ({ page }) => {
       const [resting, said, line] = await Promise.all([box(bar), box(notice), box(runLine)]);
       expect(said.y + said.height).toBeLessThanOrEqual(line.y + 1);
       expect(line.y + line.height).toBeLessThanOrEqual(resting.y + 1);
-      await expect(notice.getByTestId('notice-pays')).toHaveText(FREE_RUN);
+      await expect(notice.getByTestId('notice-pays')).toHaveText(hostRunNotice());
       await picture(page, `start-bar-resting-390-${look}`);
     });
   }
@@ -2536,7 +2541,7 @@ screenTest('feature 10: the bar and the band', async ({ page }) => {
 
 /** Midnight UTC on 22 Nov 2026: 4:00 PM on the day before in Los Angeles, 01:00 in Berlin. */
 const RESET_AT = Date.UTC(2026, 10, 22);
-const AT_LIMIT_SENTENCES = 'Two AI leaders each run this scenario for 6 turns, each under its own orders. At the end, a verdict says who won and why.';
+const AT_LIMIT_SENTENCES = 'Two runs of this scenario start from the same state and play for 6 turns, and an AI event director writes each run’s unscripted crises from what happens in it. Only the leader differs: its personality and its orders. At the end, a verdict says who won and why.';
 const NO_RUN_LEFT = 'Your internet address has no free runs left today.';
 const atLimitReset = (time: string) => `${NO_RUN_LEFT} They reset at ${time}.`;
 const REPLAY_FREE = 'You can replay a saved run for free.';
@@ -2680,7 +2685,7 @@ screenTest('feature 10: no free run left', async ({ page, browser }, info) => {
       }
     }
 
-    await test.step('with a key saved, Start and all three sentences return', async () => {
+    await test.step('with a key saved, Start and the sentence that names it return', async () => {
       await saveKey(page);
       const root = await openReadyAt(page, '/sim', PHONE, 'dark');
       await expect(startParts(root).key).toHaveAccessibleName(START_OWN_KEY);
@@ -3058,12 +3063,12 @@ async function startAndWatch(page: Page, root: Locator, name: string | RegExp = 
  * the notices' region for what a test checks next.
  */
 async function expectAtlasVerdictAndNotices(page: Page): Promise<{ complete: Locator; notifications: Locator }> {
-  const complete = page.getByRole('status', { name: /^Complete\./ });
+  const complete = page.getByRole('region', { name: 'Run status' })
+    .getByRole('status', { name: /^Simulation status: Complete\./ });
   await expect(complete).toBeVisible();
   const banner = page.getByRole('status', { name: 'Simulation verdict' });
-  await expect(banner).toBeVisible();
-  await expect(banner.getByText('Priya Kapoor wins', { exact: true })).toBeVisible();
-  await expect(banner.getByRole('button', { name: 'Priya ships a cleaner model' })).toBeVisible();
+  await expect(banner).toHaveCount(0);
+  await expect(page.locator('#tabpanel-sim').getByText('Priya ships a cleaner model', { exact: true })).toBeVisible();
 
   const notifications = page.getByRole('status', { name: 'Notifications' });
   const titles = ['Simulation complete', 'Priya Kapoor wins', 'Saved to cache'];
@@ -3087,7 +3092,7 @@ for (const launch of ['Start with the page hand-off', 'Launch simulation in plac
         await startAndWatch(page, root, /^Start Atlas Lab:/);
         expect(await documentStart()).not.toBe(beforeLaunch);
       } else {
-        await page.getByRole('tab', { name: 'SETTINGS', exact: true }).click();
+        await openTab(page, 'settings');
         const button = page.getByRole('button', { name: 'Launch simulation', exact: true });
         await expect(button).toBeEnabled();
         await button.click();
@@ -3107,12 +3112,138 @@ for (const launch of ['Start with the page hand-off', 'Launch simulation in plac
   });
 }
 
+/** Starts a run from Settings and returns its key from the accepted setup. */
+async function launchFromSettings(page: Page): Promise<string> {
+  await openTab(page, 'settings');
+  const setup = page.waitForResponse(response => new URL(response.url()).pathname === '/setup');
+  await page.getByRole('button', { name: 'Launch simulation', exact: true }).click();
+  const response = await setup;
+  expect(response.ok()).toBe(true);
+  const { runKey } = await response.json() as { runKey: string };
+  await page.waitForURL(url => url.searchParams.get('tab') === 'sim' && !url.searchParams.has('replay'));
+  return runKey;
+}
+
+for (const source of ['stored replay', 'saved file'] as const) {
+  screenTest(`Settings announces only the new run after opening a keyless ${source}`, async ({ page }) => {
+    await switchScenario(page, 'atlas-lab');
+    try {
+      const fixture = await page.request.get(`${ROSTERS}/legacy-notice-fixture`);
+      expect(fixture.ok()).toBe(true);
+      const { id, file } = await fixture.json() as { id: string; file: unknown };
+      if (source === 'stored replay') {
+        await page.goto(`/sim?tab=sim&replay=${id}`);
+      } else {
+        const fileUrl = `${SERVER}/legacy-notice-fixture.json`;
+        await page.route(fileUrl, async route => {
+          await expect(page.locator('#main-content')).toHaveAttribute('data-run-connection', 'connected');
+          await route.fulfill({ json: file });
+        });
+        await page.goto(`/sim?load=${encodeURIComponent(fileUrl)}&autoload=1&tab=sim`);
+      }
+      await answerConsent(page);
+      await expect(page.getByRole('status', { name: /^Simulation status: Complete\./ })).toBeVisible();
+      const notices = page.getByRole('status', { name: 'Notifications' });
+      const recorded = await notices.evaluateHandle(element => {
+        const additions: string[] = [];
+        const observer = new MutationObserver(records => {
+          for (const record of records) {
+            for (const node of record.addedNodes) additions.push(node.textContent ?? '');
+          }
+        });
+        observer.observe(element, { childList: true });
+        return additions;
+      });
+
+      const runKey = await launchFromSettings(page);
+      await expectAtlasVerdictAndNotices(page);
+      const messages = await recorded.jsonValue();
+      expect(messages.filter(message => message.includes('Simulation complete'))).toHaveLength(1);
+      expect(messages.join(' ')).not.toContain('Marcus leads the archived run');
+      expect(await page.evaluate(() => sessionStorage.getItem('paracosm:terminalToastFingerprint'))).toBe(runKey);
+    } finally {
+      await page.request.post(`${SERVER}/clear`).catch(() => undefined);
+    }
+  });
+}
+
+for (const reload of [false, true]) {
+  screenTest(`a Branches fork announces its own outcome ${reload ? 'after reopening' : 'after launching'} the parent`, async ({ page, context }, info) => {
+    await switchScenario(page, 'atlas-lab');
+    try {
+      await openReadyAt(page, '/sim', WIDE, 'dark', 'Atlas Lab');
+      const parentKey = await launchFromSettings(page);
+      await expectAtlasVerdictAndNotices(page);
+      const forkPage = reload ? await context.newPage() : page;
+      const notifications = forkPage.getByRole('status', { name: 'Notifications' });
+      if (reload) {
+        // A new tab shares the finished run and has no notice fingerprints.
+        await forkPage.goto(page.url());
+        await answerConsent(forkPage);
+        await expect(forkPage.getByRole('status', { name: /^Simulation status: Complete\./ })).toBeVisible();
+        await expect(notifications).toBeEmpty();
+      } else {
+        const dismiss = notifications.getByRole('button', { name: 'Dismiss', exact: true }).first();
+        while (await dismiss.isVisible()) await dismiss.click();
+      }
+      await secondAddress(context, info, reload ? 24 : 23);
+      await openTab(forkPage, 'reports');
+      await forkPage.getByRole('button', { name: /^Fork at .* 1$/ }).first().click();
+      const setup = forkPage.waitForResponse(response => new URL(response.url()).pathname === '/setup');
+      await forkPage.getByRole('dialog').getByRole('button', { name: 'Fork', exact: true }).click();
+      const response = await setup;
+      expect(response.ok()).toBe(true);
+      const { runKey } = await response.json() as { runKey: string };
+      expect(runKey).not.toBe(parentKey);
+
+      const banner = forkPage.getByRole('status', { name: 'Verdict unavailable' });
+      await expect(banner).toContainText('A fork runs one leader');
+      await expect(notifications.getByText('Saved to cache', { exact: true })).toBeVisible();
+      await expect(notifications.getByText('Simulation complete', { exact: true })).toHaveCount(1);
+      await expect(notifications.getByText('Priya Kapoor wins', { exact: true })).toHaveCount(0);
+      await expect(notifications.getByText('Run finished', { exact: false })).toHaveCount(0);
+      expect(await forkPage.evaluate(() => sessionStorage.getItem('paracosm:terminalToastFingerprint'))).toBe(runKey);
+      expect(await forkPage.evaluate(() => sessionStorage.getItem('paracosm:verdictToastFingerprint'))).toBe(reload ? null : parentKey);
+
+      // The fork ends with no verdict of its own, and the pair's verdict stays in Reports.
+      await openTab(forkPage, 'reports');
+      const report = forkPage.getByRole('region', { name: 'Turn-by-turn report' });
+      await expect(report.getByText('Priya Kapoor wins', { exact: true }).first()).toBeVisible();
+      await expect(report.getByText('verdict pending', { exact: false })).toHaveCount(0);
+    } finally {
+      await page.request.post(`${SERVER}/clear`).catch(() => undefined);
+    }
+  });
+}
+
+screenTest('a dismissed banner returns for a new run with the same winner and headline', async ({ page, context }, info) => {
+  await switchScenario(page, 'atlas-lab');
+  try {
+    await openReadyAt(page, '/sim', WIDE, 'dark', 'Atlas Lab');
+    const firstKey = await launchFromSettings(page);
+    await expectAtlasVerdictAndNotices(page);
+    await openTab(page, 'reports');
+    const banner = page.getByRole('status', { name: 'Simulation verdict' });
+    await banner.getByRole('button', { name: 'Dismiss verdict banner' }).click();
+    await expect(banner).toHaveCount(0);
+
+    await secondAddress(context, info, 25);
+    const nextKey = await launchFromSettings(page);
+    expect(nextKey).not.toBe(firstKey);
+    await openTab(page, 'reports');
+    await expect(banner.getByText('Priya Kapoor wins', { exact: true })).toBeVisible();
+    await expect(banner.getByRole('button', { name: 'Priya ships a cleaner model' })).toBeVisible();
+  } finally {
+    await page.request.post(`${SERVER}/clear`).catch(() => undefined);
+  }
+});
+
 screenTest('an Atlas Lab pair shows its verdict and notices after Run again', async ({ page, context }, info) => {
   test.setTimeout(120_000);
   await switchScenario(page, 'atlas-lab');
   try {
     await openReadyAt(page, '/sim', WIDE, 'dark', 'Atlas Lab');
-    await page.getByRole('tab', { name: 'SETTINGS', exact: true }).click();
+    await openTab(page, 'settings');
     const launch = page.getByRole('button', { name: 'Launch simulation', exact: true });
     await expect(launch).toBeEnabled();
     await launch.click();
@@ -3172,7 +3303,13 @@ screenTest('feature 14: Watch shows the pair on the first frame', async ({ page,
         await expect(panels).toHaveCount(2);
         const vis = await tokenColour(page, '--vis');
         const eng = await tokenColour(page, '--eng');
+        const panelBounds = [];
         for (const [place, panel] of [panels.nth(0), panels.nth(1)].entries()) {
+          if (size.width < 768) {
+            await page.getByRole('button', { name: `${place + 1} ${PAIR[place].name}`, exact: true }).click();
+            await expect(panels.nth(1 - place)).toBeHidden();
+          }
+          panelBounds.push(await box(panel));
           const canvas = panel.locator('canvas');
           await expect(canvas).toHaveCount(1);
           await panel.scrollIntoViewIfNeeded();
@@ -3189,12 +3326,12 @@ screenTest('feature 14: Watch shows the pair on the first frame', async ({ page,
           // Each panel names its leader.
           await expect(panel.getByRole('img', { name: new RegExp(`^${PAIR[place].name} `) })).toHaveCount(1);
         }
-        const [first, second] = await Promise.all([box(panels.nth(0)), box(panels.nth(1))]);
+        const [first, second] = panelBounds;
         if (size.width >= 768) {
           expect(Math.abs(first.y - second.y), 'the two panels stand side by side').toBeLessThanOrEqual(1);
           expect(first.x + first.width).toBeLessThanOrEqual(second.x + 1);
         } else {
-          expect(second.y, 'the two panels stack').toBeGreaterThanOrEqual(first.y + first.height - 1);
+          expect(Math.abs(first.width - second.width), 'the shown panel uses the same width for either leader').toBeLessThanOrEqual(1);
           expect(Math.abs(first.x - second.x)).toBeLessThanOrEqual(1);
         }
         for (const b of [first, second]) {
@@ -3202,6 +3339,7 @@ screenTest('feature 14: Watch shows the pair on the first frame', async ({ page,
           expect(b.x + b.width).toBeLessThanOrEqual(size.width + 1);
         }
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1), 'the page has no sideways scroll').toBe(true);
+        if (size.width < 768) await page.getByRole('button', { name: `1 ${PAIR[0].name}`, exact: true }).click();
         await panels.nth(0).scrollIntoViewIfNeeded();
         await picture(page, `watch-pair-${size.width}-dark`);
       });
@@ -3297,22 +3435,17 @@ screenTest('one Start', async ({ page }) => {
       await useLook(page, 'dark');
       await page.goto('/sim?tab=sim');
       const sim = page.locator('#tabpanel-sim');
-      await expect(sim.getByText('No simulation running', { exact: true })).toBeVisible();
+      await expect(sim.getByRole('heading', { name: 'No run yet.', exact: true })).toBeVisible();
       await expect(sim.getByRole('button', { name: startsARun })).toHaveCount(0);
       await expect(sim.getByText(/guided tour/i)).toHaveCount(0);
-      await expect(sim.getByRole('button', { name: 'Load Prior Run', exact: true })).toBeVisible();
+      await expect(sim.getByRole('link', { name: 'Go to Run', exact: true })).toBeVisible();
 
-      // The RUN menu keeps its saved runs and Load from file, and starts no new run.
       const header = page.getByRole('banner');
-      await pressInPage(header.getByRole('button', { name: 'RUN', exact: true }));
-      const menu = page.getByRole('menu', { name: 'Run actions' });
-      await expect(menu).toBeVisible();
-      await expect(menu.getByRole('menuitem', { name: /Run New Simulation/ })).toHaveCount(0);
-      await expect(menu.getByRole('menuitem', { name: /Run Saved Simulation/ })).toHaveCount(1);
-      await expect(menu.getByRole('menuitem', { name: /Load from file/ })).toHaveCount(1);
-      await expect(menu.getByRole('menuitem')).toHaveCount(2);
-      await page.keyboard.press('Escape');
-      await expect(menu).toHaveCount(0);
+      await expect(header.getByRole('button', { name: 'RUN', exact: true })).toHaveCount(0);
+      await openTab(page, 'library');
+      await expect(page.getByRole('heading', { name: 'Saved runs' })).toBeVisible();
+      await openTab(page, 'studio');
+      await expect(page.getByRole('button', { name: 'Open a run file' })).toBeVisible();
       // No key of the header opens a tour.
       await expect(header.getByRole('button', { name: /tour/i })).toHaveCount(0);
 
@@ -3324,9 +3457,7 @@ screenTest('one Start', async ({ page }) => {
       const named = await root.getByRole('button').or(root.getByRole('link')).evaluateAll((els) => els.map((el) => (el.getAttribute('aria-label') ?? el.textContent ?? '').trim()));
       expect(named.filter((name) => startsARun.test(name))).toHaveLength(1);
       await expect(root.getByRole('button', { name: startsARun })).toHaveCount(1);
-      // The header's own RUN key opens the menu read above; nothing else in the header is named for a run.
-      await expect(header.getByRole('button', { name: startsARun })).toHaveCount(1);
-      await expect(header.getByRole('button', { name: startsARun })).toHaveAccessibleName('RUN');
+      await expect(header.getByRole('button', { name: startsARun })).toHaveCount(0);
       await expect(page.getByText(/guided tour/i).filter({ visible: true })).toHaveCount(0);
     });
   }
@@ -3371,13 +3502,13 @@ const HOW_CARD = '[data-testid="how-it-works-card"]';
  * word for a settlement; with neither, it reads as it does before the
  * scenario has loaded.
  */
-const howLines = (o: { turns?: number; settlement?: string } = {}): string[] => [
+const howLines = (o: { turns?: number; settlement?: string; batch?: number } = {}): string[] => [
   'Each leader follows its own orders, shown on its card. “See the full prompt” shows everything it was given.',
   'On each turn an AI leader reads the event and its departments’ reports, picks a bold or a safe option and writes why. Its rule is to take the bold option when that option’s chance reaches the leader’s bar, a number set by its personality. It breaks the rule only for a fact the odds leave out, and names that fact.',
   'RISKY or SAFE says which option it took. WIN or LOSS says whether it paid off.',
   `After ${o.turns === undefined ? 'the last turn' : `turn ${o.turns}`} a verdict names the winner or a tie, says why, and scores each ${o.settlement ?? 'side'} 0 to 10 for survival, prosperity, morale and innovation.`,
   'With two leaders, picking a winner is optional and changes nothing in the run.',
-  'With 3 or more leaders, each runs the scenario on its own. The report ranks them in quarters on morale, population and deaths, with no single winner.',
+  `With 3 or more leaders, each runs the scenario on its own${o.batch === undefined ? '' : `, ${o.batch} at a time`}. The report ranks them in quarters on morale, population and deaths, with no single winner.`,
 ];
 /** The three drawings of one sample turn, in the order of their lines (the second, third and fourth): what each says to a screen reader, and the words drawn on it. */
 const HOW_DRAWINGS = [
@@ -3385,10 +3516,25 @@ const HOW_DRAWINGS = [
   { alt: 'The stamp that turn earns: RISKY WIN, the bold option taken, and it paid off', words: ['Sample turn', 'RISKY WIN'] },
   { alt: 'Four sample scores out of 10: survival 7, prosperity 6, morale 8, innovation 5', words: ['Sample turn', 'Survival 7', 'Prosperity 6', 'Morale 8', 'Innovation 5'] },
 ] as const;
-const MARS_LINES = howLines({ turns: 6, settlement: 'colony' });
+const MARS_LINES = howLines({ turns: 6, settlement: 'colony', batch: 8 });
 
-/** The header's key that opens the card. */
-const howKey = (page: Page): Locator => page.getByRole('banner').getByRole('button', { name: HOW_TITLE, exact: true });
+/** The header's key that opens the card. From 840 px down the row folds it into MORE's menu, where the key is hidden. */
+const howKey = (page: Page): Locator => page.getByRole('banner').locator('.sh-how');
+/** What the card stands under and returns focus to: How it works where the row shows it, else MORE. */
+async function howAnchor(page: Page): Promise<Locator> {
+  const key = howKey(page);
+  return (await key.isVisible()) ? key : page.getByRole('banner').locator('.sh-more');
+}
+/** Opens the card from How it works where the row shows it, else from its row in MORE's menu. */
+async function pressHow(page: Page): Promise<void> {
+  const key = howKey(page);
+  if (await key.isVisible()) {
+    await key.click();
+    return;
+  }
+  await page.getByRole('banner').locator('.sh-more').click();
+  await page.getByRole('menu', { name: 'Sections', exact: true }).getByRole('menuitem', { name: HOW_TITLE, exact: true }).click();
+}
 const howCard = (page: Page): Locator => page.getByTestId('how-it-works-card');
 const howClose = (page: Page): Locator => howCard(page).getByRole('button', { name: 'Close', exact: true });
 
@@ -3439,10 +3585,10 @@ screenTest('feature 11: the card', async ({ page }) => {
       await test.step(`the card at ${size.width} in the ${look} look`, async () => {
         await openReadyAt(page, '/sim', size, look);
         const key = howKey(page);
-        await expect(key).toBeVisible();
+        await expect(await howAnchor(page)).toBeVisible();
         await expect(key).toHaveAttribute('aria-expanded', 'false');
         await expect(howCard(page)).toHaveCount(0);
-        await key.click();
+        await pressHow(page);
         const card = await expectHowCard(page, MARS_LINES);
         await expect(key).toHaveAttribute('aria-expanded', 'true');
 
@@ -3463,7 +3609,7 @@ screenTest('feature 11: the card', async ({ page }) => {
         // The same press closes it. On a phone the sheet is modal, so the
         // press lands on the page behind it, which closes the sheet.
         if (size === PHONE) {
-          const at = await box(key);
+          const at = await box(await howAnchor(page));
           await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
         } else {
           await key.click();
@@ -3501,9 +3647,9 @@ screenTest('feature 11: the card', async ({ page }) => {
   // Feature 11, QA step 6: a press outside the panel closes it and reaches the page.
   await test.step('a press outside closes it and reaches the page, 1440 in the light look', async () => {
     await openReadyAt(page, '/sim', WIDE, 'light');
-    await howKey(page).click();
+    await pressHow(page);
     await expect(howCard(page)).toBeVisible();
-    await page.getByRole('banner').getByRole('button', { name: 'Switch to dark mode', exact: true }).click();
+    await page.getByRole('banner').getByRole('button', { name: 'Switch to the dark look', exact: true }).click();
     await expect(howCard(page)).toHaveCount(0);
     // The press reached the key it was made on: the page changed its look.
     await page.waitForFunction(() => !document.documentElement.classList.contains('light'));
@@ -3513,7 +3659,7 @@ screenTest('feature 11: the card', async ({ page }) => {
   // Feature 11, QA step 7: on a phone the sheet holds focus until it closes.
   await test.step('Tab stays inside the sheet, 390 in the dark look', async () => {
     await openReadyAt(page, '/sim', PHONE, 'dark');
-    await howKey(page).click();
+    await pressHow(page);
     const card = howCard(page);
     await expect(card).toBeVisible();
     await expect(card).toHaveAttribute('aria-modal', 'true');
@@ -3529,7 +3675,7 @@ screenTest('feature 11: the card', async ({ page }) => {
     }
     await page.keyboard.press('Escape');
     await expect(card).toHaveCount(0);
-    await expect(howKey(page)).toBeFocused();
+    await expect(await howAnchor(page)).toBeFocused();
   });
 
   // Feature 11, QA step 15: with the day's free run used, the same card, and no word about limits.
@@ -3538,7 +3684,7 @@ screenTest('feature 11: the card', async ({ page }) => {
     await test.step(`no free run left, 390 in the ${look} look`, async () => {
       const root = await openReadyAt(page, '/sim', PHONE, look);
       await expect(root.getByTestId('at-limit-reset')).toBeVisible();
-      await howKey(page).click();
+      await pressHow(page);
       const card = await expectHowCard(page, MARS_LINES);
       await expect(card).not.toContainText(/free run|limit|reset/i);
       await page.keyboard.press('Escape');
@@ -3548,16 +3694,15 @@ screenTest('feature 11: the card', async ({ page }) => {
   await page.unroute('**/rate-limit');
 
   // Feature 11, QA step 16: on the visitor's own key at 24 leaders the card
-  // reads the same; the sixth line says nothing of how many run at a time,
-  // which no answer of the server gives yet.
+  // reads the same batching rule.
   await saveKey(page);
   for (const [size, look] of [[PHONE, 'dark'], [WIDE, 'light']] as const) {
     await test.step(`own key at 24 leaders, ${size.width} in the ${look} look`, async () => {
       const root = await openReadyAt(page, '/sim?size=24', size, look);
       await expect(sizeParts(root).field).toHaveValue('24');
-      await howKey(page).click();
+      await pressHow(page);
       const card = await expectHowCard(page, MARS_LINES);
-      await expect(card).not.toContainText('at a time');
+      await expect(card).toContainText('8 at a time');
       await picture(page, `how-it-works-own-key-24-${size.width}-${look}`);
     });
   }
@@ -3574,8 +3719,8 @@ screenTest('feature 11: from Watch and Reports, offline, Lunar Outpost', async (
       await page.goto(`/sim?tab=${tab}`);
       await expect(page.locator(`#tabpanel-${tab}`)).toBeVisible();
       await answerConsent(page);
-      const key = howKey(page);
-      await key.click();
+      const key = await howAnchor(page);
+      await pressHow(page);
       await expectHowCard(page, MARS_LINES);
       await picture(page, `how-it-works-from-${tab}-390-dark`);
       await howClose(page).click();
@@ -3592,7 +3737,7 @@ screenTest('feature 11: from Watch and Reports, offline, Lunar Outpost', async (
       await openReadyAt(page, '/sim', PHONE, look);
       await context.setOffline(true);
       try {
-        await howKey(page).click();
+        await pressHow(page);
         await expectHowCard(page, MARS_LINES);
         await picture(page, `how-it-works-offline-390-${look}`);
       } finally {
@@ -3608,8 +3753,8 @@ screenTest('feature 11: from Watch and Reports, offline, Lunar Outpost', async (
       const root = await openRun(page, PHONE, look);
       await expect(root.getByTestId('scenario-line').getByRole('status')).toHaveText(DID_NOT_LOAD);
       await answerConsent(page);
-      await howKey(page).click();
-      await expectHowCard(page, howLines());
+      await pressHow(page);
+      await expectHowCard(page, howLines({ batch: 8 }));
       await picture(page, `how-it-works-no-scenario-390-${look}`);
     });
   }
@@ -3621,14 +3766,14 @@ screenTest('feature 11: from Watch and Reports, offline, Lunar Outpost', async (
   await switchScenario(page, 'lunar-outpost');
   await test.step('Lunar Outpost on a free run, 1440 in the dark look', async () => {
     await openReadyAt(page, '/sim', WIDE, 'dark', 'Lunar Outpost');
-    await howKey(page).click();
-    await expectHowCard(page, howLines({ turns: 6, settlement: 'outpost' }));
+    await pressHow(page);
+    await expectHowCard(page, howLines({ turns: 6, settlement: 'outpost', batch: 8 }));
   });
   await saveKey(page);
   await test.step('Lunar Outpost on the visitor’s own key, 1440 in the dark look', async () => {
     await openReadyAt(page, '/sim', WIDE, 'dark', 'Lunar Outpost');
-    await howKey(page).click();
-    await expectHowCard(page, howLines({ turns: 8, settlement: 'outpost' }));
+    await pressHow(page);
+    await expectHowCard(page, howLines({ turns: 8, settlement: 'outpost', batch: 8 }));
     await picture(page, 'how-it-works-lunar-outpost-1440-dark');
   });
 });
@@ -3658,10 +3803,10 @@ screenTest('feature 11: layouts', async ({ page }) => {
       pageSideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
     };
   });
-  /** Opens the card at one width; the key is pressed in the page, since under 360 px the header row is wider than the window. */
+  /** Opens the card at one width: from How it works where the row shows it, else from its row in MORE's menu. */
   const openCardAt = async (width: number, look: Look) => {
     await openReadyAt(page, '/sim', sizeAt(width), look);
-    await pressInPage(howKey(page));
+    await pressHow(page);
     const card = await expectHowCard(page, MARS_LINES);
     // The card has come to rest: its fade and rise are over.
     await card.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished.catch(() => undefined))));
@@ -3696,7 +3841,7 @@ screenTest('feature 11: layouts', async ({ page }) => {
         const card = await openCardAt(width, look);
         await expect(card).not.toHaveAttribute('aria-modal', 'true');
         const at = await layoutOf(card);
-        const key = await box(howKey(page));
+        const key = await box(await howAnchor(page));
         expect(Math.abs(at.card.width - panel), `the panel is ${panel} px wide`).toBeLessThanOrEqual(1);
         expect(at.card.top, 'the panel stands under the key').toBeGreaterThanOrEqual(key.y + key.height - 1);
         expect(at.card.right, 'the panel is inside the window').toBeLessThanOrEqual(at.view.width);
@@ -3719,7 +3864,7 @@ screenTest('feature 11: layouts', async ({ page }) => {
     await test.step(`a 960 px panel at 1440 in the ${look} look`, async () => {
       const card = await openCardAt(1440, look);
       const at = await layoutOf(card);
-      const key = await box(howKey(page));
+      const key = await box(await howAnchor(page));
       expect(Math.abs(at.card.width - 960), 'the panel is 960 px wide').toBeLessThanOrEqual(1);
       expect(at.card.top, 'the panel stands under the key').toBeGreaterThanOrEqual(key.y + key.height - 1);
       expect(at.card.right).toBeLessThanOrEqual(at.view.width);
@@ -3750,6 +3895,7 @@ screenTest('feature 11: layouts', async ({ page }) => {
   await test.step('200 per cent text at 320 in the light look', async () => {
     await openReadyAt(page, '/sim', sizeAt(320), 'light');
     await page.setViewportSize({ width: 160, height: 422 });
+    // At 160 px the header row is wider than the window, so the key is pressed in the page.
     await pressInPage(howKey(page));
     const card = await expectHowCard(page, MARS_LINES);
     await card.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished.catch(() => undefined))));
@@ -3772,7 +3918,7 @@ screenTest('feature 11: layouts', async ({ page }) => {
       const cs = getComputedStyle(el);
       return { name: cs.animationName, seconds: parseFloat(cs.animationDuration) };
     });
-    await howKey(page).click();
+    await pressHow(page);
     const moving = await motionOf(howCard(page));
     expect(moving.name).not.toBe('none');
     expect(moving.seconds).toBeCloseTo(0.15, 3);
@@ -3780,7 +3926,7 @@ screenTest('feature 11: layouts', async ({ page }) => {
     await expect(howCard(page)).toHaveCount(0);
 
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    await howKey(page).click();
+    await pressHow(page);
     await expect(howCard(page)).toBeVisible();
     expect((await motionOf(howCard(page))).name).toBe('none');
     await page.keyboard.press('Escape');
@@ -3805,7 +3951,17 @@ const FOOT = '[data-testid="page-foot"]';
 const DRAFT = 'A harbour town of four thousand people loses its ferry for a season. Two councils decide how to ration fuel, whom to send for help, and whether to open the old road through the hills before the storms come back.'.padEnd(220, '.');
 
 /** One row of GET /scenarios. */
-interface ScenarioRow { id: string; name: string; description?: string; departments?: number; source?: string }
+interface ScenarioRow {
+  id: string;
+  name: string;
+  description?: string;
+  departments?: number;
+  source?: string;
+  turns?: number;
+  leaders?: string[];
+  summary?: string;
+  fictionNote?: string;
+}
 
 /** Answers GET /scenarios with the server's own answer after `change` has edited its rows. */
 async function routeScenarios(page: Page, change: (rows: ScenarioRow[]) => ScenarioRow[]): Promise<void> {
@@ -3895,7 +4051,7 @@ screenTest('feature 12: the list loads, never runs', async ({ page }) => {
       await page.unroute('**/scenarios');
       await expect(rows.first()).toHaveAttribute('data-scenario', LUNAR);
       await expect(rows.first().getByTestId('row-name')).toHaveText('Lunar Outpost');
-      await expect(rows.first().getByTestId('row-figures')).toHaveText('3 departments');
+      await expect(rows.first().getByTestId('row-figures')).toHaveText('6 turns · 3 departments');
       await expect(load('Lunar Outpost')).toBeVisible();
       expect((await styleOf(rows.first().getByTestId('row-name'))).size).toBe(18);
       expect((await styleOf(rows.first().getByTestId('row-figures'))).size).toBe(15);
@@ -3968,10 +4124,24 @@ screenTest('feature 12: the list loads, never runs', async ({ page }) => {
     // While it loads, no other row takes a press.
     await expect(otherParts(root).part.getByRole('button', { name: /^Load /, disabled: false })).toHaveCount(0);
     await picture(page, 'other-scenarios-loading-1440-dark');
+    // Let the scenario answer arrive before the shared payer read, so
+    // the scenario is known while the heading is still a loading shape.
+    const payerRead = gate();
+    await page.route('**/admin-config', async (route: Route) => {
+      await payerRead.opened;
+      await route.continue();
+    });
     const reloaded = page.waitForEvent('load');
     held.open();
-    await reloaded;
-    await page.unroute('**/scenario/switch');
+    try {
+      await reloaded;
+      await expect(row(LUNAR).getByTestId('row-state')).toHaveText('On screen now');
+      await expect(root.getByTestId('scenario-line')).toHaveAttribute('aria-busy', 'true');
+    } finally {
+      payerRead.open();
+      await page.unroute('**/admin-config');
+      await page.unroute('**/scenario/switch');
+    }
 
     // The page loads again at its top with that scenario: its name, its two leaders and its turns on Start.
     const heading = root.getByRole('heading', { level: 1, name: 'Lunar Outpost', exact: true });
@@ -4203,7 +4373,7 @@ screenTest('feature 12: the paste form on a free run and on a key', async ({ pag
       await expect(atLimit).toContainText(NO_RUN_LEFT);
       await expect(atLimit).toContainText(ADD_KEY_PARAGRAPH);
       const link = atLimit.getByRole('link', { name: ADD_KEY_LINK, exact: true });
-      await expect(link).toHaveAttribute('href', /tab=settings.*#key-openai$/);
+      await expect(link).toHaveAttribute('href', /tab=settings&focus=api-key$/);
       const run = part.getByRole('button', { name: 'Generate and run', exact: true });
       const [words, key] = await Promise.all([box(atLimit), box(run)]);
       expect(words.y + words.height, 'the paragraphs stand above the key').toBeLessThanOrEqual(key.y + 1);
@@ -4256,26 +4426,22 @@ screenTest('feature 13: the notes and the foot', async ({ page }) => {
         expect(fictionalBox.y).toBeGreaterThanOrEqual(sizeRow.y + sizeRow.height - 1);
         expect(fictionalBox.y + fictionalBox.height).toBeLessThanOrEqual(leaders.y + 1);
 
-        // The AI note and the adults note: two separate lines, above Start's notice.
+        // The AI note alone above Start's notice: the age terms sit in the landing's Terms section, never on the app's screens.
         const notes = root.getByTestId('first-screen-notes');
         const ai = notes.getByTestId('note-ai');
         const adults = notes.getByTestId('note-adults');
         await expect(ai).toHaveText(NOTE_AI);
-        await expect(adults).toHaveText(NOTE_ADULTS);
-        await expect(notes.locator('p')).toHaveCount(2);
-        for (const note of [fictional, ai, adults]) {
+        await expect(adults).toHaveCount(0);
+        await expect(notes).not.toContainText(NOTE_ADULTS);
+        await expect(notes.locator('p')).toHaveCount(1);
+        for (const note of [fictional, ai]) {
           const style = await styleOf(note);
           expect(style.size).toBe(18);
           expect(style.colour).toBe(ink);
         }
-        const [notesBox, aiBox, adultsBox, notice] = await Promise.all([box(notes), box(ai), box(adults), box(startParts(root).notice)]);
-        expect(notesBox.y + notesBox.height, 'the notes stand above Start’s notice').toBeLessThanOrEqual(notice.y + 1);
-        if (size === WIDE) {
-          expect(Math.abs(aiBox.y - adultsBox.y), 'side by side at the wide width').toBeLessThanOrEqual(1);
-          expect(adultsBox.x).toBeGreaterThanOrEqual(aiBox.x + aiBox.width - 1);
-        } else {
-          expect(adultsBox.y).toBeGreaterThanOrEqual(aiBox.y + aiBox.height - 1);
-        }
+        const [notesBox, aiBox, notice] = await Promise.all([box(notes), box(ai), box(startParts(root).notice)]);
+        expect(notesBox.y + notesBox.height, 'the note stands above Start’s notice').toBeLessThanOrEqual(notice.y + 1);
+        expect(aiBox.width, 'the AI note keeps the column').toBeGreaterThanOrEqual(notesBox.width - 1);
 
         // The idle screen says no status, no dollar figure and no token count.
         await expect(page.getByText('Idle', { exact: true }).filter({ visible: true })).toHaveCount(0);
@@ -4290,7 +4456,8 @@ screenTest('feature 13: the notes and the foot', async ({ page }) => {
 
         // The foot ends the page and scrolls with it.
         await expect(foot).toHaveRole('contentinfo');
-        await expect(foot.getByTestId('foot-adults')).toHaveText(NOTE_ADULTS);
+        await expect(foot.getByTestId('foot-adults')).toHaveCount(0);
+        await expect(foot).not.toContainText(NOTE_ADULTS);
         await expect(links).toHaveText(['Docs', 'GitHub', 'npm', 'Privacy']);
         await expect(links.nth(0)).toHaveAttribute('href', '/docs');
         await expect(links.nth(1)).toHaveAttribute('href', 'https://github.com/framerslab/paracosm');
@@ -4361,7 +4528,7 @@ screenTest('feature 13: the notes and the foot', async ({ page }) => {
       await expect(root.getByTestId('note-fictional')).toHaveText(NOTE_FICTIONAL);
       const notes = root.getByTestId('first-screen-notes');
       await expect(notes.getByTestId('note-ai')).toHaveText(NOTE_AI);
-      await expect(notes.getByTestId('note-adults')).toHaveText(NOTE_ADULTS);
+      await expect(notes.getByTestId('note-adults')).toHaveCount(0);
       const [notesBox, limit] = await Promise.all([box(notes), box(root.getByTestId('at-limit'))]);
       expect(notesBox.y + notesBox.height).toBeLessThanOrEqual(limit.y + 1);
     });
@@ -4829,7 +4996,7 @@ screenTest('pictures: the first screen at 390 and 1,440 in both looks', async ({
     for (const look of LOOKS) {
       await test.step(`how-it-works, ${size.width} in the ${look} look`, async () => {
         await openReadyAt(page, '/sim', size, look);
-        await pressInPage(howKey(page));
+        await pressHow(page);
         const card = await expectHowCard(page, MARS_LINES);
         await card.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished.catch(() => undefined))));
         await picture(page, `${size.width}-${look}-how-it-works`);
@@ -4872,11 +5039,13 @@ screenTest('pictures: Watch on the stub pair at 390 and 1,440 in both looks', as
           const panels = watchPanels(page);
           await expect(panels).toHaveCount(2);
           const [first, second] = await Promise.all([tokenColour(page, '--vis'), tokenColour(page, '--eng')]);
-          for (const panel of [panels.nth(0), panels.nth(1)]) {
+          for (const [place, panel] of [panels.nth(0), panels.nth(1)].entries()) {
+            if (size.width < 768) await page.getByRole('button', { name: `${place + 1} ${PAIR[place].name}`, exact: true }).click();
             await expect
               .poll(async () => (await drawingOf(panel.locator('canvas'), first, second)).drawn, { message: 'the panel has drawn its colony' })
               .toBeGreaterThan(0);
           }
+          if (size.width < 768) await page.getByRole('button', { name: `1 ${PAIR[0].name}`, exact: true }).click();
           await wholePicture(page, panels.nth(0), `${size.width}-${look}-watch`);
         });
       }
@@ -4889,7 +5058,7 @@ screenTest('pictures: Watch on the stub pair at 390 and 1,440 in both looks', as
 
 /* States a visitor reaches by an ordinary path after the first screen has loaded. */
 
-// Feature 13: the foot's Analytics choices control is the page's one control, moved between the footers.
+// Feature 13: the same foot holds the page's one Analytics choices control across tabs.
 screenTest('feature 13: Analytics choices stays through a change of tab', async ({ page }) => {
   test.setTimeout(120_000);
   await openReadyAt(page, '/sim', WIDE, 'dark');
@@ -4898,10 +5067,10 @@ screenTest('feature 13: Analytics choices stays through a change of tab', async 
   await expect(inFoot).toBeVisible();
   for (const visit of [1, 2]) {
     await test.step(`to Watch and back, visit ${visit}`, async () => {
-      await page.locator('#tab-sim').click();
+      await openTab(page, 'sim');
       await expect(page.locator('#tabpanel-sim')).toBeVisible();
       await expect(control, 'the other tabs’ footer offers the control').toBeVisible();
-      await page.locator('#tab-quickstart').click();
+      await openTab(page, 'quickstart');
       await expect(page.locator(FIRST_SCREEN)).toBeVisible();
       await expect(inFoot, 'the Run tab’s foot offers the control again').toBeVisible();
     });
@@ -4942,9 +5111,7 @@ screenTest('feature 13: the foot ends the Run tab while a pasted scenario is wri
   }
 });
 
-// Feature 13: the control stands in the footer on screen. The Run tab stays mounted while another tab shows, and
-// a change of its state there gives it a new foot: that foot, out of view, does not take the control from the
-// footer the visitor sees.
+// Feature 13: the shared footer keeps the consent control when the hidden Run tab changes.
 screenTest('feature 13: Analytics choices stays in the footer on screen while the Run tab changes out of view', async ({ page }) => {
   test.setTimeout(120_000);
   const held = gate();
@@ -4957,23 +5124,23 @@ screenTest('feature 13: Analytics choices stays in the footer on screen while th
     // The scenario is being written: the first screen has given way to the run's progress.
     await expect(root).toHaveCount(0);
 
-    // The visitor opens Watch meanwhile, and that tab's footer offers the control.
-    await page.locator('#tab-sim').click();
+    // The visitor opens Watch while the scenario is still being written.
+    await openTab(page, 'sim');
     await expect(page.locator('#tabpanel-sim')).toBeVisible();
-    const control = page.locator('#pcc-reopen');
-    await expect(control, 'the other tabs’ footer offers the control').toBeVisible();
+    const foot = page.getByRole('contentinfo');
+    const control = foot.getByRole('button', { name: 'Analytics choices', exact: true });
+    await expect(control).toBeVisible();
 
-    // The writing fails: out of view, the Run tab goes back to its first screen, which mounts a foot of its own.
+    // The writing fails and the hidden Run tab returns to its first screen.
     held.open();
     await expect(page.locator(FIRST_SCREEN)).toBeAttached();
     await expect(page.locator(FIRST_SCREEN)).toBeHidden();
-    await expect(page.locator(FOOT)).toBeHidden();
-    await expect(control, 'the footer on screen keeps the control').toBeVisible();
+    await expect(foot).toHaveCount(1);
+    await expect(control).toBeVisible();
 
-    // Back on the Run tab, its foot offers the control again.
-    await page.locator('#tab-quickstart').click();
+    await openTab(page, 'quickstart');
     await expect(page.locator(FIRST_SCREEN)).toBeVisible();
-    await expect(page.locator(FOOT).getByRole('button', { name: 'Analytics choices', exact: true })).toBeVisible();
+    await expect(control).toBeVisible();
   } finally {
     held.open();
     await page.unrouteAll({ behavior: 'ignoreErrors' });
@@ -4984,7 +5151,7 @@ screenTest('feature 13: Analytics choices stays in the footer on screen while th
 screenTest('feature 11: Shift+Tab straight after the sheet opens stays inside it', async ({ page }) => {
   test.setTimeout(120_000);
   await openReadyAt(page, '/sim', PHONE, 'dark');
-  await howKey(page).click();
+  await pressHow(page);
   const card = howCard(page);
   await expect(card).toBeVisible();
   await expect(card).toHaveAttribute('aria-modal', 'true');
@@ -4995,7 +5162,7 @@ screenTest('feature 11: Shift+Tab straight after the sheet opens stays inside it
   }
   await page.keyboard.press('Escape');
   await expect(card).toHaveCount(0);
-  await expect(howKey(page)).toBeFocused();
+  await expect(await howAnchor(page)).toBeFocused();
 });
 
 // Feature 10: the leaders the browser keeps for the run on screen are those of a run the server took.
@@ -5382,4 +5549,362 @@ screenTest('200 per cent text at 600 px: the scenario line’s figures stay insi
   await expect(root.getByTestId('scenario-figures').locator('[data-figure]')).toHaveCount(4);
   expect(await outside(line, '[data-figure]'), 'every figure stands inside the block').toEqual([]);
   expect(new Set(await tops()).size, 'the figures take more than one line').toBeGreaterThan(1);
+});
+
+/** Changes only the tested endpoint, after reading the actual answer. */
+async function editServerAnswer(
+  page: Page, path: string, edit: (body: Record<string, unknown>) => void | Promise<void>,
+): Promise<void> {
+  await page.route(`**/${path}`, async route => {
+    const response = await route.fetch();
+    const body = await response.json() as Record<string, unknown>;
+    await edit(body);
+    await route.fulfill({ response, json: body });
+  });
+}
+
+screenTest('host policy notice is all or nothing', async ({ page }) => {
+  test.setTimeout(120_000);
+  const root = await openReadyAt(page, '/sim', PHONE, 'dark');
+  const { notice, key } = startParts(root);
+  const pays = notice.getByTestId('notice-pays');
+  const count = notice.getByTestId('notice-count');
+  const daily = await dayCount(page);
+  const countWords = `Free runs left today on your internet address: ${daily.remaining} of ${daily.limit}, shared by everyone using it. They reset at ${await clockTime(page, daily.resetAt)}. A new run or a fork uses one.`;
+  await expect(pays).toHaveText(hostRunNotice());
+  await expect(count).toHaveText(countWords);
+
+  const invalid = [
+    ['turns', undefined], ['provider', undefined], ['models', undefined],
+    ['provider', '  '], ['models', {}], ['models', { unrelated: 'gpt-5.4-mini' }], ['turns', 2.5],
+  ] as const;
+  for (const [field, value] of invalid) {
+    await editServerAnswer(page, 'rate-limit', body => {
+      if (value === undefined) delete body[field];
+      else body[field] = value;
+    });
+    await page.reload();
+    await expect(pays).toHaveText(FREE_RUN);
+    await expect(count).toHaveText(countWords);
+    await expect(notice.locator(':scope > *')).toHaveCount(3);
+    await expect(notice.locator('p')).toHaveCount(3);
+    expect(await count.evaluate(el => el.previousElementSibling?.getAttribute('data-testid'))).toBe('notice-pays');
+    await page.unroute('**/rate-limit');
+  }
+
+  // Use a shorter default on the same real scenario and submit through the real /setup path.
+  await routeScenario(page, scenario => { scenario.setup.defaultTurns = 4; });
+  await page.reload();
+  await expect(pays).toHaveText(hostRunNotice(4));
+  await expect(key.getByTestId('start-second')).toHaveText('4 turns, about 2½ minutes');
+  const launched = page.waitForResponse(response => response.url() === `${SERVER}/setup` && response.request().method() === 'POST');
+  await key.click();
+  const response = await launched;
+  expect(response.ok()).toBe(true);
+  expect(response.request().postDataJSON().turns).toBe(4);
+  await page.waitForURL(url => url.searchParams.get('tab') === 'sim');
+  await page.unroute('**/scenario');
+
+  const local = await openReadyAt(page, `${SELF_HOSTED}/sim`, WIDE, 'dark', null);
+  await expect(startParts(local).notice.getByTestId('notice-pays')).toHaveText(SERVER_NOTICE);
+  await saveKey(page);
+  await openReadyAt(page, '/sim', PHONE, 'dark');
+  await expect(pays).toHaveText(OWN_KEY_NOTICE);
+  for (const [field, value] of invalid) {
+    await editServerAnswer(page, 'rate-limit', body => { body[field] = value; });
+    await page.reload();
+    await expect(pays).toHaveText(OWN_KEY_NOTICE);
+    await expect(count).toHaveCount(0);
+    await page.unroute('**/rate-limit');
+  }
+});
+
+screenTest('bounds change from 3 to 120', async ({ page }) => {
+  test.setTimeout(120_000);
+  const root = page.locator(FIRST_SCREEN);
+  const { part, field, more } = sizeParts(root);
+  const caps = (body: Record<string, unknown>) => {
+    body.demoCaps = { ...body.demoCaps as object, maxActors: 3 };
+    body.run = { minActors: 2, maxActors: 120, maxTurns: 100 };
+  };
+  await editServerAnswer(page, 'admin-config', caps);
+  for (const look of LOOKS) {
+    await openReadyAt(page, '/sim', PHONE, look);
+    await expect(part.getByTestId('run-size-value')).toHaveText('3 leaders');
+    await expect(part.getByTestId('run-size-line')).toHaveText('A free run has 3 leaders. With your own API key, a run can have up to 120.');
+  }
+  await page.unroute('**/admin-config');
+  for (const missing of ['demoCaps', 'run']) {
+    await editServerAnswer(page, 'admin-config', body => { caps(body); delete body[missing]; });
+    await page.reload();
+    await expect(activeStart(root)).toBeVisible();
+    await expect(part.getByTestId('run-size-line')).toHaveCount(0);
+    await page.unroute('**/admin-config');
+  }
+
+  const ready = gate();
+  await saveKey(page);
+  await editServerAnswer(page, 'admin-config', async body => { caps(body); await ready.opened; });
+  await page.goto('/sim?size=121');
+  await expect(part.getByTestId('run-size-value')).toBeVisible();
+  ready.open();
+  await expect(field).toHaveValue('2');
+  await expect(field).toHaveAttribute('aria-valuemax', '120');
+  await field.press('End');
+  await expect(field).toHaveValue('120');
+  await expect(more).toBeDisabled();
+  await expect(part.getByTestId('run-size-bound')).toHaveText('120 is the most a run takes.');
+  await page.reload();
+  await expect(field).toHaveValue('120');
+  await page.goto('/sim?size=24');
+  await expect(field).toHaveValue('24');
+  await page.goBack();
+  await expect(field).toHaveValue('120');
+  await page.goForward();
+  await expect(field).toHaveValue('24');
+});
+
+screenTest('How it works reads the batch', async ({ page }) => {
+  test.setTimeout(120_000);
+  await saveKey(page);
+  let batch: number | undefined = 5;
+  await editServerAnswer(page, 'admin-config', body => {
+    if (batch === undefined) delete body.batch;
+    else body.batch = { maxConcurrency: batch };
+  });
+  const root = await openReadyAt(page, '/sim', PHONE, 'dark');
+  const checkBatch = async (value?: number) => {
+    await pressHow(page);
+    await expectHowCard(page, howLines({ turns: 6, settlement: 'colony', batch: value }));
+    await howClose(page).click();
+    await expect(howCard(page)).toHaveCount(0);
+  };
+  await checkBatch(5);
+  batch = undefined;
+  await page.reload();
+  await expect(activeStart(root)).toBeVisible();
+  await checkBatch();
+  batch = 5;
+
+  const profile = async (economics: Record<string, unknown>) => {
+    await page.evaluate(value => localStorage.setItem('paracosm:lastLaunchConfig', JSON.stringify({ scenarioId: 'mars-genesis', economics: value })), economics);
+    await page.reload();
+    await expect(activeStart(root)).toBeVisible();
+  };
+  await profile({ profileId: 'quality' });
+  await checkBatch();
+  await profile({ profileId: 'quality', batch: { maxConcurrency: 4 } });
+  await checkBatch(4);
+  await profile({ profileId: 'quality', batch: { maxConcurrency: 4 }, batchConcurrency: 3 });
+  await checkBatch(3);
+
+  const launched = page.waitForResponse(response => response.url() === `${SERVER}/setup` && response.request().method() === 'POST');
+  await startParts(root).key.click();
+  const response = await launched;
+  expect(response.ok()).toBe(true);
+  expect(response.request().postDataJSON().economics).toEqual({ profileId: 'quality', batchConcurrency: 3 });
+});
+
+screenTest('the paste form estimate reads the batch', async ({ page }) => {
+  test.setTimeout(120_000);
+  await saveKey(page);
+  let batch: number | undefined = 1;
+  await editServerAnswer(page, 'admin-config', body => {
+    if (batch === undefined) delete body.batch;
+    else body.batch = { maxConcurrency: batch };
+  });
+  const root = await openReadyAt(page, '/sim', PHONE, 'dark');
+  const part = root.getByTestId('write-your-own');
+  const slider = part.locator('#quickstart-actor-count');
+  /** Moves the Actors slider to the requested count with the keyboard. */
+  const toActors = async (n: number) => {
+    await slider.focus();
+    await slider.press('Home');
+    for (let i = Number(await slider.inputValue()); i < n; i++) await slider.press('ArrowRight');
+    await expect(slider).toHaveValue(String(n));
+  };
+  // 24 leaders one at a time are 24 batches of about 5 minutes after 2 minutes of setup.
+  await toActors(24);
+  await expect(part).toContainText('122–183 min');
+  // A pair runs both leaders at once whatever the batch: one batch.
+  await toActors(2);
+  await expect(part).toContainText('7–11 min');
+  batch = undefined;
+  await page.reload();
+  await expect(activeStart(root)).toBeVisible();
+  // With no batch figure the estimate keeps the default profile's 8 at a time: 3 batches.
+  await toActors(24);
+  await expect(part).toContainText('17–26 min');
+});
+
+screenTest('catalog rows follow the payer', async ({ page }) => {
+  test.setTimeout(120_000);
+  const setups = countSetups(page);
+  const root = await openReadyAt(page, '/sim', PHONE, 'dark');
+  const { row, load, showAll, part } = otherParts(root);
+  const lunar = row(LUNAR);
+  const ocean = row('deep-ocean-station');
+  await expect(lunar.getByTestId('row-summary')).toHaveText("A crew at the Moon's south pole. Two commanders decide how hard to push.");
+  await expect(ocean.getByTestId('row-summary')).toHaveText('A research station on the sea floor. Two captains weigh discovery against safety.');
+  await expect(lunar.getByTestId('row-leaders')).toHaveText('Leaders: Commander Sarah Lindgren and Commander Raj Patel');
+  await expect(ocean.getByTestId('row-leaders')).toHaveText('Leaders: Captain Ingrid Halvorsen and Commander Takeshi Morimoto');
+  await expect(load('Lunar Outpost')).toHaveAccessibleDescription(/6\s+turns, 3\s+departments/);
+  await expect(lunar.getByTestId('row-figures')).toHaveText('6 turns · 3 departments');
+  await expect(ocean.getByTestId('row-figures')).toHaveText('6 turns · 3 departments');
+
+  const twinDraft = JSON.parse(readFileSync(new URL('../../scenarios/t2d-glp1-protocol.json', import.meta.url), 'utf8'));
+  const twin = await compileScenario(twinDraft, { cache: false, generateText: async () => 'not a hook' });
+  const stored = await page.request.post(`${SERVER}/scenario/store`, { data: { scenario: twin, saveToDisk: false } });
+  expect(stored.ok()).toBe(true);
+  await page.reload();
+  await showAll.click();
+  await expect(row(twin.id).getByTestId('row-fiction-note')).toHaveText('Fiction. Not medical advice.');
+  await expect(row('corporate-quarterly').getByTestId('row-fiction-note')).toHaveText('Fiction. Not financial advice.');
+
+  await routeScenarios(page, rows => rows.map(item => {
+    if (item.id === LUNAR) return { ...item, turns: 4, departments: 2, leaders: [] };
+    if (item.id !== 'deep-ocean-station') return item;
+    const { leaders: _leaders, turns: _turns, summary: _summary, fictionNote: _note, ...legacy } = item;
+    return legacy;
+  }));
+  await page.reload();
+  await expect(lunar.getByTestId('row-leaders')).toHaveText('Leaders: written by Paracosm when the run starts');
+  await expect(lunar.getByTestId('row-figures')).toHaveText('4 turns · 2 departments');
+  await expect(ocean.getByTestId('row-figures')).toHaveText('3 departments');
+  for (const line of ['row-summary', 'row-leaders', 'row-fiction-note']) {
+    await expect(ocean.getByTestId(line)).toHaveCount(0);
+  }
+  await page.unroute('**/scenarios');
+
+  await saveKey(page);
+  await page.reload();
+  await expect(lunar.getByTestId('row-figures')).toHaveText('8 turns · 5 departments');
+  await load('Lunar Outpost').click();
+  await expect(root.getByRole('heading', { name: 'Lunar Outpost', level: 1 })).toBeFocused();
+  await expect(lunar.getByTestId('row-state')).toHaveText('On screen now');
+  await expect(lunar.getByTestId('row-figures')).toHaveText('8 turns · 5 departments');
+  await routeScenarios(page, rows => rows.filter(item => item.id === LUNAR));
+  await page.reload();
+  await expect(part).toHaveCount(0);
+  expect(setups()).toBe(0);
+});
+
+screenTest('pictures: hosted run and scenario details', async ({ page }) => {
+  test.setTimeout(180_000);
+  const capture = async (part: Locator, view: string, width: number, look: Look) => {
+    await expect(part).toBeVisible();
+    await part.evaluate(el => el.scrollIntoView({ block: 'center' }));
+    await picture(page, `server-answers/${view}-${width}-${look}`);
+  };
+  for (const keyed of [false, true]) {
+    if (keyed) await saveKey(page);
+    for (const size of [PHONE, WIDE]) {
+      for (const look of LOOKS) {
+        const root = await openReadyAt(page, '/sim', size, look);
+        const { part, row } = otherParts(root);
+        await expect(row(LUNAR).getByTestId('row-figures')).toHaveText(keyed ? '8 turns · 5 departments' : '6 turns · 3 departments');
+        await capture(part.getByRole('heading', { name: 'Other scenarios' }), keyed ? 'catalog-keyed' : 'catalog-free', size.width, look);
+        if (keyed) continue;
+        await capture(sizeParts(root).part, 'run-size', size.width, look);
+        await scrollToBandPlace(root);
+        await expect(startParts(root).notice.getByTestId('notice-pays')).toHaveText(hostRunNotice());
+        await capture(startParts(root).notice, 'run-notice', size.width, look);
+        await pressHow(page);
+        const card = await expectHowCard(page, MARS_LINES);
+        await capture(card, 'how-it-works', size.width, look);
+      }
+    }
+  }
+});
+
+/*
+ * The release checks of the hosted Run screen: the notice, the catalog rows
+ * and the How it works card at nine widths in both looks, under reduced
+ * motion, with the words measured at the six sweep widths; text spacing and
+ * 200 per cent text on the card; the served privacy paragraph; and the
+ * committed pictures of the pull request at twice their CSS width.
+ */
+screenTest('changed text meets the size and contrast floors', async ({ page }) => {
+  test.setTimeout(360_000);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const widths = [320, 360, 390, 430, 480, 600, 768, 1100, 1440];
+  for (const look of LOOKS) {
+    const root = await openReadyAt(page, '/sim', sizeAt(320), look);
+    await expect(startParts(root).notice.getByTestId('notice-pays')).toHaveText(hostRunNotice());
+    await expect(otherParts(root).row(LUNAR).getByTestId('row-figures')).toHaveText('6 turns · 3 departments');
+    for (const width of widths) {
+      await test.step(`Run and How it works at ${width} in ${look}`, async () => {
+        await page.setViewportSize(sizeAt(width));
+        if (SWEEP_WIDTHS.some(measured => measured === width)) {
+          expect.soft(await measureReadability(page), 'Run words, glyphs and edges').toEqual([]);
+        }
+        expect.soft(await rowsOnOneRow(page)).toEqual([]);
+        await expectSoftNoSideways(page, root, `on Run at ${width} in ${look}`);
+        const notice = startParts(root).notice.getByTestId('notice-pays');
+        expect.soft(await lineHeightRatio(notice)).toBeCloseTo(1.55, 2);
+
+        await pressHow(page);
+        const card = await expectHowCard(page, MARS_LINES);
+        if (SWEEP_WIDTHS.some(measured => measured === width)) {
+          expect.soft(await measureReadability(page, '[data-testid="how-it-works-card"]'), 'How it works words, glyphs and edges').toEqual([]);
+        }
+        expect.soft(await card.evaluate(el => getComputedStyle(el).animationName)).toBe('none');
+        const close = card.getByTestId('how-it-works-close');
+        expect.soft((await box(close)).height).toBeGreaterThanOrEqual(44);
+        expect.soft(await card.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+        await page.keyboard.press('Escape');
+        await expect(howCard(page)).toHaveCount(0);
+        await expect(await howAnchor(page)).toBeFocused();
+      });
+    }
+  }
+
+  const root = await openReadyAt(page, '/sim', sizeAt(320), 'dark');
+  await pressHow(page);
+  const card = await expectHowCard(page, MARS_LINES);
+  const selector = `${FIRST_SCREEN}, [data-testid="how-it-works-card"]`;
+  const spacing = await page.addStyleTag({ content: `
+    :is(${selector}), :is(${selector}) * { line-height: 1.5 !important; letter-spacing: .12em !important; word-spacing: .16em !important; }
+    :is(${selector}) p { margin-bottom: 2em !important; }
+  ` });
+  expect.soft((await spacingFaults(card)).cut, 'How it works with text spacing').toEqual([]);
+  await spacing.evaluate(el => el.remove());
+  await doubleText(page);
+  expect.soft((await spacingFaults(card)).cut, 'How it works at 200 percent text').toEqual([]);
+  await page.keyboard.press('Escape');
+  await expect(howCard(page)).toHaveCount(0);
+  await expectSoftNoSideways(page, root, 'Run at 200 percent text');
+});
+
+async function lineHeightRatio(word: Locator): Promise<number> {
+  return word.evaluate(el => {
+    const css = getComputedStyle(el);
+    return parseFloat(css.lineHeight) / parseFloat(css.fontSize);
+  });
+}
+
+screenTest('served privacy explains tab keys and the server idle time', async ({ page }) => {
+  const response = await page.request.get('/admin-config');
+  expect(response.ok()).toBe(true);
+  const { visitorKeyIdleMinutes: minutes } = await response.json();
+  expect(minutes).toBeGreaterThan(0);
+  await page.goto('/#privacy');
+  const paragraphs = page.locator('#privacy p').filter({ hasText: 'If you add API keys' });
+  await expect(paragraphs).toHaveCount(1);
+  await expect(paragraphs).toHaveText(`If you add API keys, we use them for the runs and chats you start. This tab keeps them until it closes or you select Forget my keys. Our server holds them in memory while in use and for up to ${minutes} minutes afterward, then drops them. Each key is sent only to the provider it belongs to.`);
+});
+
+test('committed hosted Run and Settings pictures have their device width', () => {
+  const views = ['run-size', 'run-notice', 'catalog-free', 'catalog-keyed', 'how-it-works', 'settings-keys', 'watch-refusal'];
+  for (const view of views) {
+    for (const width of [390, 1440]) {
+      for (const look of LOOKS) {
+        const file = `${view}-${width}-${look}.png`;
+        const png = readFileSync(new URL(`../../docs/design/sim-first-screen/server-answers/${file}`, import.meta.url));
+        expect(png.subarray(0, 8).toString('hex'), file).toBe('89504e470d0a1a0a');
+        expect(png.toString('ascii', 12, 16), file).toBe('IHDR');
+        expect(png.readUInt32BE(16), file).toBe(width * 2);
+      }
+    }
+  }
 });

@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "engineArchetype": "closed_turn_based_settlement",
   "labels": {
+    "summary": "理事会权衡是扩大两套 AI 系统的工作范围，还是加强管控。",
     "name": "双超级智能理事会",
     "shortName": "dsc",
     "populationNoun": "council members",

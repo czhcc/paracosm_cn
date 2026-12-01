@@ -29,7 +29,7 @@ test('MetricRegistry.get returns the metric definition by id', () => {
   const registry = new MetricRegistry(MARS_ALL_METRICS);
   const morale = registry.get('morale');
   assert.ok(morale);
-  assert.equal(morale!.label, 'Morale');
+  assert.equal(morale!.label, '士气');
   assert.equal(morale!.unit, '%');
   assert.equal(morale!.initial, 0.85);
 });

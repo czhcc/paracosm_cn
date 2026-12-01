@@ -43,7 +43,7 @@ test('LoadedScenarioCTA: renders preset leader names + archetype when scenario h
   assert.ok(html.includes('Mars Genesis'));
   assert.match(html, /Captain Reyes \(Pragmatist\) 对比 Director Liang \(Visionary\)/);
   assert.match(html, /复用当前场景，以新随机种子运行/);
-  assert.match(html, /value="2"/);
+  assert.match(html, /<input[^>]*type="range"[^>]*min="2"[^>]*value="2"/);
 });
 
 test('LoadedScenarioCTA: renders fallback line when scenario has no presets', () => {

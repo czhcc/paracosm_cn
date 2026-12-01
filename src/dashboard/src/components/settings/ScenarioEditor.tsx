@@ -1,3 +1,4 @@
+import type { RunProvenance } from '../../../../engine/schema/index.js';
 import { useState, useCallback, useEffect, useRef, type CSSProperties } from 'react';
 import { downloadJson } from '../../download';
 import { emitScenarioUpdated, markScenarioSwitched, subscribeScenarioUpdates } from '../../scenario-sync';
@@ -63,6 +64,7 @@ interface ScenarioEditorProps {
 export function ScenarioEditor({ onAdminWrite }: ScenarioEditorProps) {
   const [adminConfig, setAdminConfig] = useState<AdminConfig>({ adminWrite: false, memoryScenarios: [] });
   const [jsonText, setJsonText] = useState('');
+  const [compilerSource, setCompilerSource] = useState<{ id: string; provenance: RunProvenance } | null>(null);
   const [parseError, setParseError] = useState('');
   const [seedText, setSeedText] = useState('');
   const [seedUrl, setSeedUrl] = useState('');
@@ -92,6 +94,7 @@ export function ScenarioEditor({ onAdminWrite }: ScenarioEditorProps) {
       .then(r => r.ok ? r.json() : null)
       .then(data => {
         if (data?.id) {
+          setCompilerSource(data.provenance?.models?.compiler ? { id: data.id, provenance: data.provenance } : null);
           setJsonText(JSON.stringify(localizeTemplate(data), null, 2));
         }
       })
@@ -110,12 +113,16 @@ export function ScenarioEditor({ onAdminWrite }: ScenarioEditorProps) {
     catch (e) { setParseError(String(e).replace('SyntaxError: ', '')); }
   }, [jsonText]);
 
-  const loadExample = () => setJsonText(JSON.stringify(EXAMPLE_SCENARIO, null, 2));
+  const loadExample = () => {
+    setCompilerSource(null);
+    setJsonText(JSON.stringify(EXAMPLE_SCENARIO, null, 2));
+  };
 
   const loadActiveScenario = useCallback(async () => {
     try {
       const res = await fetch('/scenario');
       const data = await res.json();
+      setCompilerSource(data.provenance?.models?.compiler ? { id: data.id, provenance: data.provenance } : null);
       setJsonText(JSON.stringify(localizeTemplate(data), null, 2));
       setResult({ success: true, message: `已加载当前场景： ${data.labels?.name || data.id}` });
     } catch (err) { setResult({ success: false, message: `Failed to load: ${err}` }); }
@@ -129,6 +136,7 @@ export function ScenarioEditor({ onAdminWrite }: ScenarioEditorProps) {
     const reader = new FileReader();
     reader.onload = () => {
       const text = reader.result as string;
+      setCompilerSource(null);
       setJsonText(text);
       try { JSON.parse(text); setResult({ success: true, message: `Imported ${file.name} (${(file.size / 1024).toFixed(1)}KB)` }); }
       catch { setResult({ success: false, message: `Imported ${file.name} but JSON is invalid` }); }
@@ -142,7 +150,8 @@ export function ScenarioEditor({ onAdminWrite }: ScenarioEditorProps) {
     try {
       const parsed = JSON.parse(jsonText);
       const name = parsed.id || 'scenario';
-      downloadJson(JSON.stringify(parsed, null, 2), `${name}.json`);
+      const data = compilerSource && compilerSource.id === parsed.id ? { ...parsed, provenance: compilerSource.provenance } : parsed;
+      downloadJson(JSON.stringify(localizeTemplate(data), null, 2), `${name}.json`);
       setResult({ success: true, message: `Exported ${name}.json` });
     } catch { setResult({ success: false, message: "请修复 JSON 错误后导出" }); }
   };
@@ -333,7 +342,7 @@ export function ScenarioEditor({ onAdminWrite }: ScenarioEditorProps) {
           <button onClick={loadActiveScenario} className={[styles.btn, styles.amber].join(' ')} aria-label="加载当前场景 JSON">加载当前场景</button>
           <button onClick={loadExample} className={styles.btn} aria-label="加载示例场景">示例模板</button>
           <button onClick={importFile} className={styles.btn} aria-label="导入 JSON 文件">导入</button>
-          <button onClick={exportFile} className={styles.btn} disabled={!jsonText.trim() || !!parseError} aria-label="导出 JSON 文件">导出</button>
+          <button onClick={exportFile} className={styles.btn} disabled={!jsonText.trim() || !!parseError} aria-label={compilerSource ? "导出 JSON 文件" : "保存源 JSON"}>{compilerSource ? "导出" : "保存源 JSON"}</button>
           <input ref={fileInputRef} type="file" accept=".json,application/json" onChange={handleFileImport} className={styles.fileInput} />
         </div>
       </div>

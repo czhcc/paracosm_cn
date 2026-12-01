@@ -1,7 +1,9 @@
+import { AiWritten } from '../shared/AiWritten';
+import { RunReportDownloads } from '../shared/RunReportDownloads';
 /**
  * Three-column Quickstart result grid. Each card: actor name /
  * archetype / HEXACO bars / fingerprint / median deltas / Download +
- * Share + Fork-at-N + Swap controls.
+ * Share + Fork-at-N controls.
  *
  * @module paracosm/dashboard/quickstart/QuickstartResults
  */
@@ -12,22 +14,19 @@ import { useScenarioLabels } from '../../hooks/useScenarioLabels';
 import {
   computeMedianDeltas,
   buildQuickstartShareUrl,
-  downloadArtifactJson,
 } from './QuickstartView.helpers';
 import { formatDelta } from '../branches/BranchesTab.helpers';
-import { ActorPresetPicker } from './ActorPresetPicker';
 import { useShareLink } from '../../hooks/useShareLink';
 import { ShareLinkNote } from '../shared/ShareLinkNote';
 import type { RunArtifact } from '../../../../engine/schema/index.js';
 import type { ActorConfig } from '../../../../engine/types.js';
-import type { LeaderPreset } from '../../../../engine/presets/index.js';
 import styles from './QuickstartResults.module.scss';
 
 export interface QuickstartResultsProps {
   actors: ActorConfig[];
   artifacts: RunArtifact[];
+  verdict?: Record<string, unknown> | null;
   sessionId?: string;
-  onSwap: (actorIndex: number, preset: LeaderPreset) => void;
 }
 
 const HEXACO_TRAITS: Array<keyof NonNullable<ActorConfig['hexaco']>> = [
@@ -35,11 +34,10 @@ const HEXACO_TRAITS: Array<keyof NonNullable<ActorConfig['hexaco']>> = [
   'agreeableness', 'emotionality', 'honestyHumility',
 ];
 
-export function QuickstartResults({ actors, artifacts, sessionId, onSwap }: QuickstartResultsProps) {
+export function QuickstartResults({ actors, artifacts, verdict, sessionId }: QuickstartResultsProps) {
   const { dispatch } = useBranchesContext();
   const navigate = useDashboardNavigation();
   const labels = useScenarioLabels();
-  const [swapTargetIndex, setSwapTargetIndex] = useState<number | null>(null);
   // The share note the run drawer and the run actions menu show: the link,
   // what became of the copy, and who can open the link. Every card's key
   // shares the same run, so the results hold one note.
@@ -68,8 +66,7 @@ export function QuickstartResults({ actors, artifacts, sessionId, onSwap }: Quic
     shareLink.share(buildQuickstartShareUrl(window.location.origin, sessionId));
   };
 
-  const handleDownload = (i: number) => {
-    const artifact = artifacts[i];
+  const reportFilename = (i: number) => {
     const a = actors[i] ?? {};
     const archetype = typeof a.archetype === 'string' ? a.archetype : '';
     const name = typeof a.name === 'string' ? a.name : '';
@@ -77,7 +74,7 @@ export function QuickstartResults({ actors, artifacts, sessionId, onSwap }: Quic
       archetype.toLowerCase().replace(/\s+/g, '-') ||
       name.toLowerCase().replace(/\s+/g, '-') ||
       `actor-${i}`;
-    downloadArtifactJson(artifact, `paracosm-quickstart-${slug}.json`);
+    return `paracosm-quickstart-${slug}`;
   };
 
   // Run-wide aggregate stats surfaced as a small summary strip above
@@ -152,26 +149,17 @@ export function QuickstartResults({ actors, artifacts, sessionId, onSwap }: Quic
               timeLabel={labels.time}
               timeLabelCap={labels.Time}
               shareEnabled={!!sessionId}
-              onDownload={() => handleDownload(i)}
+              reportFilename={reportFilename(i)}
+              verdict={verdict}
               onShare={() => handleShare(i)}
               shareNote={sharedFrom === i && shareLink.shared
                 ? <ShareLinkNote shared={shareLink.shared} onClose={shareLink.clear} />
                 : null}
               onFork={() => handleFork(i)}
-              onRequestSwap={() => setSwapTargetIndex(i)}
             />
           );
         })}
       </div>
-      {swapTargetIndex !== null && (
-        <ActorPresetPicker
-          onSelect={preset => {
-            onSwap(swapTargetIndex, preset);
-            setSwapTargetIndex(null);
-          }}
-          onClose={() => setSwapTargetIndex(null)}
-        />
-      )}
     </div>
   );
 }
@@ -183,17 +171,17 @@ interface ActorResultCardProps {
   timeLabel: string;
   timeLabelCap: string;
   shareEnabled: boolean;
-  onDownload: () => void;
+  reportFilename: string;
+  verdict?: Record<string, unknown> | null;
   onShare: () => void;
   /** The share note, when this card's key made it. */
   shareNote: ReactNode;
   onFork: () => void;
-  onRequestSwap: () => void;
 }
 
 function ActorResultCard({
   actor, artifact, peers, timeLabel, timeLabelCap,
-  shareEnabled, shareNote, onDownload, onShare, onFork, onRequestSwap,
+  shareEnabled, shareNote, reportFilename, verdict, onShare, onFork,
 }: ActorResultCardProps) {
   const deltas = useMemo(() => computeMedianDeltas(artifact, peers), [artifact, peers]);
   const turnsCompleted = artifact.trajectory?.timepoints?.length ?? 0;
@@ -201,15 +189,7 @@ function ActorResultCard({
     <article className={styles.card}>
       <header className={styles.cardHeader}>
         <h4 className={styles.actorName}>{actor.name}</h4>
-        <span className={styles.archetype}>{actor.archetype}</span>
-        <button
-          type="button"
-          className={styles.swap}
-          onClick={onRequestSwap}
-          aria-label={`Swap ${actor.name}`}
-        >
-          更换
-        </button>
+        <AiWritten className={styles.archetype} authored={actor.aiAuthorship?.fields.includes('archetype') === true}>{actor.archetype}</AiWritten>
       </header>
       <div className={styles.hexaco}>
         {HEXACO_TRAITS.map(trait => (
@@ -245,7 +225,7 @@ function ActorResultCard({
         </ul>
       )}
       <div className={styles.actions}>
-        <button type="button" onClick={onDownload}>下载 JSON</button>
+        <RunReportDownloads artifact={artifact} filename={reportFilename} verdict={verdict} />
         <button
           type="button"
           onClick={onShare}

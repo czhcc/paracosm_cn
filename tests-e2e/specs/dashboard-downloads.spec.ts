@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { test, expect, type Locator, type Page } from '@playwright/test';
+import { OPEN_RUN_FILE } from '../../src/dashboard/src/components/layout/frameWords.js';
+import { openTab, waitForRunConnection } from '../support/frame.js';
 import { ARIA, pairRunFrames } from '../support/pair-run.js';
 import { framesToSimEvents } from '../support/run-frames.js';
 
@@ -22,11 +24,11 @@ const savedRun = {
 
 async function loadSavedRun(page: Page) {
   await page.goto('/sim?tab=sim');
-  await expect(page.getByRole('status', { name: /^已连接\./ }).first()).toBeVisible();
-  await page.getByRole('button', { name: '运行', exact: true }).click();
+  await waitForRunConnection(page);
+  await openTab(page, 'studio');
   const [chooser] = await Promise.all([
     page.waitForEvent('filechooser'),
-    page.getByRole('menuitem', { name: /从文件加载/ }).click(),
+    page.getByRole('button', { name: OPEN_RUN_FILE, exact: true }).click(),
   ]);
   await chooser.setFiles({
     name: 'saved-run.json',
@@ -98,7 +100,7 @@ test('Scenario Editor downloads the imported scenario through an attached link',
   await expect(editor).toHaveValue(JSON.stringify(draft));
 
   const filename = `${draft.id}.json`;
-  const data = await downloadJsonFrom(page, page.getByRole('button', { name: '导出 JSON 文件' }), filename);
+  const data = await downloadJsonFrom(page, page.getByRole('button', { name: '保存源 JSON' }), filename);
   expect(data).toEqual(draft);
   await expect(page.getByText(`Exported ${filename}`, { exact: true })).toBeVisible();
 });
@@ -108,7 +110,8 @@ test('References downloads the cited source through an attached link', async ({ 
   await page.getByRole('button', { name: '打开参考资料（1 条来源）' }).click();
   const dialog = page.getByRole('dialog', { name: '参考资料 · 1' });
   const data = await downloadJsonFrom(page, dialog.getByRole('button', { name: '导出 JSON', exact: true }), 'paracosm-references.json');
-  expect(data).toEqual([{
+  expect(data.provenance).toEqual({ aiGenerated: true, generator: 'paracosm', models: {} });
+  expect(data.references).toEqual([{
     ...citation,
     n: 1,
     departments: ['engineering'],
@@ -124,6 +127,7 @@ test('Save downloads the simulation through an attached link', async ({ page }) 
   const isoTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
   expect(data).toEqual({
     ...savedRun,
+    provenance: { aiGenerated: true, generator: 'paracosm', models: {} },
     config: null,
     startedAt: expect.stringMatching(isoTime),
     completedAt: expect.stringMatching(isoTime),

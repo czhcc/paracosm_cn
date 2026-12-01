@@ -1,3 +1,4 @@
+import type { CostPreset } from '../../cli/sim-config.js';
 import { withoutOutputPath } from '../services/run-record.js';
 /**
  * Quickstart HTTP routes (Tier 5 onboarding). Three endpoints:
@@ -16,10 +17,13 @@ import { withoutOutputPath } from '../services/run-record.js';
  * @module paracosm/cli/quickstart-routes
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { MAX_ORDER_CHARS } from '../../engine/presets/fill-instructions.js';
+import type { ActorInput } from '../../engine/types.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { AiAuthorshipInputSchema } from '../../engine/ai-authorship.js';
 import { compileFromSeed } from '../../engine/compiler/compile-from-seed.js';
-import { generateQuickstartActors } from '../../runtime/world-model/index.js';
+import { generateQuickstartActors, QuickstartActorShortfallError } from '../../runtime/world-model/index.js';
 import { WorldModel } from '../../runtime/world-model/index.js';
 import type { ScenarioPackage, ActorConfig, LlmProvider, SimulationModelConfig } from '../../engine/types.js';
 import {
@@ -34,6 +38,7 @@ import { groundScenario, type GroundingResult } from '../services/deep-research.
 import type { BroadcastFn } from '../../cli/pair-runner.js';
 import { RunCapacityError, RUN_CAPACITY_RETRY_AFTER_SECONDS } from '../live-runs.js';
 import { UrlRefusedError } from '../../engine/compiler/public-url-fetch.js';
+import { classifyProviderError } from '../../runtime/util/provider-errors.js';
 
 /** A run the server opened for a digital-twin request. */
 export interface OpenedRun {
@@ -76,13 +81,12 @@ const CompileFromSeedSchema = z.object({
   seedText: z.string().min(200).max(50_000),
   domainHint: z.string().max(80).optional(),
   sourceUrl: z.string().url().max(2048).optional(),
-  // Number of parallel actors to generate + run. Default 3; max 300.
-  // Threaded into generate-actors + the subsequent /setup batch path.
-  // The compiler ignores it; only the dashboard reads it back.
+  // Validate the count before the client requests actors and starts a run.
+  // The compiler itself does not use the count.
   // Cap raised from 50 once the batch runner gained real concurrency
   // limiting (economics.batch.maxConcurrency) so 300 actors no longer
   // fan out to 300 simultaneous LLM streams.
-  actorCount: z.number().int().min(1).max(300).optional(),
+  actorCount: z.number().int().min(2).max(300).optional(),
   apiKey: ProviderKeyField,
   anthropicKey: ProviderKeyField,
 });
@@ -163,7 +167,9 @@ const LeaderSchema = z.object({
     emotionality: z.number().min(0).max(1),
     honestyHumility: z.number().min(0).max(1),
   }),
-  instructions: z.string().max(400).default(''),
+  instructions: z.string().max(MAX_ORDER_CHARS).optional(),
+  description: z.string().optional(),
+  aiAuthorship: AiAuthorshipInputSchema.optional(),
 });
 
 const SimulateInterventionSchema = z.object({
@@ -198,7 +204,7 @@ const DEFAULT_DIGITAL_TWIN_LEADER: ActorConfig = {
     emotionality: 0.55,
     honestyHumility: 0.88,
   },
-  instructions: '',
+  instructions: 'You are Cautious Methodical Evaluator, "The Methodical Evaluator." Compare the proposed change with the starting conditions. Record uncertainty before drawing a conclusion. Your HEXACO profile drives your leadership style.',
 };
 
 /** The model a Quickstart draft, its hook compile's caller and its actors run on, by provider. */
@@ -270,6 +276,7 @@ function isRefusal(value: QuickstartModelCalls | QuickstartRefusal): value is Qu
 }
 
 export interface QuickstartDeps {
+  generateActorObject?: NonNullable<Parameters<typeof generateQuickstartActors>[2]>['generateObjectImpl'];
   /** Installs a compiled scenario into the server catalog and persists it.
    *  It becomes nobody's pick by itself: the visitor who compiled it gets
    *  it through `pickHeaders` on the answers they receive. The optional
@@ -347,7 +354,9 @@ export interface QuickstartDeps {
    * caller's own key counts for its address under the run cap, as a /setup
    * run on one does, and keeps its provider and keys for its chats.
    */
-  openRun?: (scenario: ScenarioPackage, runKey?: string, calls?: QuickstartModelCalls) => OpenedRun | Promise<OpenedRun>;
+  openRun?: (
+    scenario: ScenarioPackage, runKey: string | undefined, calls: QuickstartModelCalls, costPreset: CostPreset,
+  ) => OpenedRun | Promise<OpenedRun>;
   /**
    * True when a run has already opened with this key. Pages tell runs apart
    * by key and read each key off the stream, so a request naming a used key
@@ -740,6 +749,7 @@ export async function handleGenerateActors(
   const count = maxActors !== undefined ? Math.min(parsed.data.count, maxActors) : parsed.data.count;
   try {
     const actors = await generateQuickstartActors(scenario, count, {
+      generateObjectImpl: deps.generateActorObject,
       provider: calls.provider,
       model: calls.model,
       apiKey: apiKeyForProvider(calls.provider, calls),
@@ -748,9 +758,33 @@ export async function handleGenerateActors(
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ actors }));
   } catch (err) {
+    // A shortfall whose later call failed holds that call's error as its
+    // cause: a key refused there is a refused key, not a short answer.
+    const failure = err instanceof QuickstartActorShortfallError && err.cause !== undefined ? err.cause : err;
+    // A provider that refuses the visitor's own key is answered as that, in
+    // fixed words: the provider's text, which can echo part of the key, stays here.
+    if (!calls.hostPaid && refusesKey(failure)) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'key_refused', message: 'The provider refused your API key.' }));
+      return;
+    }
+    // The model wrote fewer leaders than asked for after every call the
+    // generator makes. No smaller run starts: `error` is the sentence the
+    // page shows, with both counts beside it.
+    if (err instanceof QuickstartActorShortfallError) {
+      res.writeHead(502, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: err.message, code: 'leader_shortfall', asked: err.asked, got: err.got }));
+      return;
+    }
     res.writeHead(500, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: `Actor generation failed: ${String(err)}` }));
   }
+}
+
+/** A provider's refusal of the key: its 401 status, or the words the provider classifier reads as one. */
+function refusesKey(err: unknown): boolean {
+  const status = typeof err === 'object' && err !== null ? (err as { httpStatus?: unknown }).httpStatus : undefined;
+  return status === 401 || classifyProviderError(err).kind === 'auth';
 }
 
 /**
@@ -899,8 +933,8 @@ export async function handleSimulateIntervention(
     }
   }
 
-  const effectiveLeader: ActorConfig = leader
-    ? { ...leader, unit: leader.unit ?? 'Lab leadership', instructions: leader.instructions ?? '' }
+  const effectiveLeader: ActorInput = leader
+    ? { ...leader, unit: leader.unit ?? 'Lab leadership' }
     : DEFAULT_DIGITAL_TWIN_LEADER;
 
   // Pages tell runs apart by key and read each key off the stream, so a
@@ -921,9 +955,10 @@ export async function handleSimulateIntervention(
   }
   // The caller's run, with its own buffer and viewers, so the dashboard's
   // gameState does not interleave it with whatever run came before.
+  const costPreset = hostLimits || calls.runModels ? 'economy' : options.costPreset ?? 'economy';
   let run: OpenedRun | null = null;
   try {
-    run = deps.openRun ? await deps.openRun(world.scenario, requestedRunKey, calls) : null;
+    run = deps.openRun ? await deps.openRun(world.scenario, requestedRunKey, calls, costPreset) : null;
   } catch (err) {
     hostLimits?.run.refund();
     if (err instanceof RunCapacityError) {
@@ -953,7 +988,6 @@ export async function handleSimulateIntervention(
   // routing's, which hold with the limiter off too), else the limits' turn
   // cap and the economy tier.
   const maxTurns = Math.min(options.maxTurns ?? 2, calls.maxTurns ?? hostLimits?.maxTurns ?? Number.POSITIVE_INFINITY);
-  const costPreset = hostLimits || calls.runModels ? 'economy' : options.costPreset ?? 'economy';
   send('status', {
     phase: 'parallel',
     maxTurns,
@@ -962,6 +996,7 @@ export async function handleSimulateIntervention(
       archetype: effectiveLeader.archetype,
       unit: effectiveLeader.unit,
       hexaco: effectiveLeader.hexaco,
+      aiAuthorship: effectiveLeader.aiAuthorship,
     }],
   });
   const onEvent = (event: { type: string; leader?: string }) => {

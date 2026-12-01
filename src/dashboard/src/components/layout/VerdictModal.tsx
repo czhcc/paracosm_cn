@@ -1,3 +1,4 @@
+import { AiWritten } from '../shared/AiWritten';
 /**
  * Full-verdict modal triggered from the global VerdictBanner. Renders
  * either the pair-mode VerdictDetails (A vs B scoreboard) or a cohort
@@ -67,9 +68,9 @@ export function CohortVerdictDetails({ v }: { v: Record<string, unknown> }) {
   return (
     <div className={styles.cohortDetails}>
       <header className={styles.cohortHeader}>
-        <div className={styles.cohortKicker}>★ 对比组人数： {actorCount} · 评判</div>
-        <h2 className={styles.cohortHeadline}>{headline}</h2>
-        {summary && <p className={styles.cohortSummary}>{summary}</p>}
+        <div className={styles.cohortKicker}>★ Cohort of {actorCount} · Verdict</div>
+        <AiWritten as="h2" className={styles.cohortHeadline} authored={Boolean(headline)}>{headline}</AiWritten>
+        {summary && <AiWritten as="p" className={styles.cohortSummary} authored>{summary}</AiWritten>}
         {keyDivergence && (
           <p className={styles.cohortDivergence}>
             <strong>关键分歧：</strong> {keyDivergence}
@@ -98,7 +99,7 @@ export function CohortVerdictDetails({ v }: { v: Record<string, unknown> }) {
                     <span title="士气">M {r.scores?.morale ?? '?'}</span>
                     <span title="创新">I {r.scores?.innovation ?? '?'}</span>
                   </div>
-                  {r.rationale && <p className={styles.cohortRankRationale}>{r.rationale}</p>}
+                  {r.rationale && <AiWritten as="p" className={styles.cohortRankRationale} authored>{r.rationale}</AiWritten>}
                 </div>
               </li>
             );
@@ -107,8 +108,8 @@ export function CohortVerdictDetails({ v }: { v: Record<string, unknown> }) {
 
       {reasoning && (
         <details className={styles.cohortReasoning}>
-          <summary>完整分析</summary>
-          <pre>{reasoning}</pre>
+          <summary>Full reasoning</summary>
+          <AiWritten as="pre" authored>{reasoning}</AiWritten>
         </details>
       )}
     </div>

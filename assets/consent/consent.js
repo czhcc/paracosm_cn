@@ -6,8 +6,9 @@
  * JSON element #paracosm-consent-config) to the pages it sends in
  * hosted_demo mode (src/server/site-analytics.ts). Three purposes:
  *   count    Plausible, cookieless, on until the visitor turns it off. Page
- *            views go to this site's own POST /api/event, which forwards
- *            the page's public address and no referrer.
+ *            views and the dashboard's named events go to this site's own
+ *            POST /api/event, which forwards the page's public address and
+ *            no referrer.
  *   measure  Google Analytics 4, off until the visitor turns it on.
  *   record   Microsoft Clarity, off until the visitor turns it on.
  * The bar offers only the purposes whose tool this build configures. No
@@ -96,7 +97,7 @@
     notSaved: '无法在此设备上保存您的选择，因此仅在您离开此页面前有效。',
     rows: [
       { id: 'necessary', name: '必要功能', vendor: '', text: '控制台的两个 Cookie 用于将所选场景和运行记录关联到此浏览器。' },
-      { id: 'count', name: '统计访问量', vendor: 'Plausible', text: '无需 Cookie 即可统计页面浏览量。服务器会在内存中保留您的 IP 地址一分钟，以限制重复计数。Plausible 接收完整的浏览器 User-Agent 和 IP 地址，用于生成每日访客标识并推算浏览器、设备和大致位置，但不存储这两项原始信息。' },
+      { id: 'count', name: '统计访问量', vendor: 'Plausible', text: '无需 Cookie 即可统计页面浏览量和控制台内的操作。服务器会在内存中保留您的 IP 地址一分钟，以限制重复计数。Plausible 接收完整的浏览器 User-Agent 和 IP 地址，用于生成每日访客标识并推算浏览器、设备和大致位置，但不存储这两项原始信息。' },
       { id: 'measure', name: '分析使用情况', vendor: 'Google Analytics', text: '通过 Cookie 区分访问，以了解各页面的使用情况。Google 信号和广告个性化保持关闭。' },
       { id: 'record', name: '记录会话', vendor: 'Microsoft Clarity', text: '将点击和滚动记录为回放与热力图，页面文字和图片会被遮蔽。' },
     ].filter(function (row) { return row.id === 'necessary' || RUNS[row.id]; }),
@@ -250,16 +251,21 @@
 
   /*
    * What the dashboard reads before it sends an event of its own: whether a
-   * purpose has the visitor's yes on this page now. Measure and record follow
-   * what runs, so a withdrawal answers no at once; the count, which takes
-   * page views alone, and any purpose the bar does not offer answer no.
+   * purpose is allowed on this page now. Measure and record also depend on
+   * whether their vendors are active. Count follows the effective choice
+   * after the bar has read and validated the saved answer.
    * Other code on the page can neither replace it nor change its answer.
    */
   try {
     Object.defineProperty(window, 'paracosmConsent', {
       value: Object.freeze({
+        get ready() { return ready; },
         allows: function (purpose) {
-          return purpose === 'measure' ? active.measure : purpose === 'record' ? active.record : false;
+          if (!ready) return false;
+          var purposes = effective();
+          if (purpose === 'count') return purposes.count;
+          if (purpose === 'measure' || purpose === 'record') return purposes[purpose] && active[purpose];
+          return false;
         },
       }),
       configurable: false,
@@ -698,11 +704,13 @@
   });
 
   function start() {
+    if (ready) return;
     ready = true;
     var controls = document.querySelectorAll('[data-consent-open][hidden]');
     for (var i = 0; i < controls.length; i++) controls[i].hidden = false;
     apply();
     if (!signal && !readAnswer()) show(false);
+    window.dispatchEvent(new Event('paracosm:consent-ready'));
   }
 
   digestWords().then(function (hash) {

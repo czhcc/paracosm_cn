@@ -112,6 +112,24 @@ test('a restore whose cached hook files hold nothing generates the hooks again',
   }
 });
 
+test('hook sources saved before run artifacts gained provenance restore with no model call', async () => {
+  // Run provenance leaves the hook schema intact, so a restart can use
+  // the sources saved by the preceding Chinese-language release.
+  const cacheDir = mkdtempSync(join(tmpdir(), 'paracosm-compile-restore-'));
+  try {
+    const restoring = stubModel();
+    await compileScenario(submarine, {
+      cache: true,
+      cacheDir,
+      generateText: restoring.generateText,
+      restore: { hookSources: { schemaVersion: 9, model: 'saved-model', hooks: { progression: '(ctx) => {}' } } },
+    });
+    assert.equal(restoring.calls(), 0, 'a restart after the provenance release calls no model for a saved scenario');
+  } finally {
+    rmSync(cacheDir, { recursive: true, force: true });
+  }
+});
+
 test('a restore from a saved record takes its hooks from the record alone, not from the cache', async () => {
   const cacheDir = mkdtempSync(join(tmpdir(), 'paracosm-compile-restore-'));
   try {

@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "engineArchetype": "closed_turn_based_settlement",
   "labels": {
+    "summary": "两位站长在海底研究站权衡探索与安全。",
     "name": "深海研究站",
     "shortName": "ocean",
     "populationNoun": "crew members",

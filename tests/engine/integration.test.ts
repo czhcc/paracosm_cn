@@ -38,11 +38,11 @@ test('Mars milestones align with scenario setup defaults', () => {
   const getMilestone = marsScenario.hooks.getMilestoneEvent!;
   const landfall = getMilestone(1, marsScenario.setup.defaultTurns);
   assert.ok(landfall);
-  assert.equal(landfall!.title, 'Landfall');
+  assert.equal(landfall!.title, '首次着陆');
 
   const legacy = getMilestone(marsScenario.setup.defaultTurns, marsScenario.setup.defaultTurns);
   assert.ok(legacy);
-  assert.equal(legacy!.title, 'Legacy Assessment');
+  assert.equal(legacy!.title, '殖民地发展评估');
 });
 
 test('Mars scenario progression hook modifies colonist radiation', () => {
@@ -104,11 +104,11 @@ test('marsScenario.hooks.politicsHook returns null for non-political category', 
 
 test('marsScenario.hooks.reactionContextHook returns Mars-born phrasing', () => {
   const ctx = marsScenario.hooks.reactionContextHook!({ core: { marsborn: true } } as any, { time: 2060, turn: 1 });
-  assert.ok(ctx.includes('Mars-born'));
+  assert.ok(ctx.includes('出生于火星'));
 });
 
 test('marsScenario.hooks.getMilestoneEvent returns Landfall for turn 1', () => {
   const crisis = marsScenario.hooks.getMilestoneEvent!(1, 12);
   assert.ok(crisis);
-  assert.equal(crisis.title, 'Landfall');
+  assert.equal(crisis.title, '首次着陆');
 });

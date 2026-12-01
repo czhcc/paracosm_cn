@@ -10,16 +10,16 @@
  *
  * @module reports/ForkModal
  */
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useId } from 'react';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useScenarioContext } from '../../App';
 import { useScenarioLabels } from '../../hooks/useScenarioLabels';
 import {
   resolveLeaderPresets,
   estimateForkCost,
-  parseCustomEvents,
+  inspectCustomEventLines,
 } from './ForkModal.helpers';
-import type { ActorConfig } from '../../../../engine/types.js';
+import type { ActorInput } from '../../../../engine/types.js';
 import type { RunArtifact } from '../../../../engine/schema/index.js';
 import styles from './ForkModal.module.scss';
 
@@ -27,7 +27,7 @@ import styles from './ForkModal.module.scss';
 export interface ForkConfirmPayload {
   parentArtifact: RunArtifact;
   atTurn: number;
-  leader: ActorConfig;
+  leader: ActorInput;
   seedOverride?: number;
   customEvents?: Array<{ turn: number; title: string; description: string }>;
 }
@@ -38,14 +38,18 @@ export interface ForkModalProps {
   parentArtifact: RunArtifact;
   /** Turn index selected by the user (from the ReportView button). */
   atTurn: number;
-  /** Total turns the fork should run to (typically parent's maxTurns). */
-  maxTurns: number;
+  /** The last turn the fork plays, once the server's limits are known. */
+  maxTurns: number | undefined;
+  /** Whether each turn keeps only its first custom event (a fork on the hosted demo's keys). */
+  onePerTurn?: boolean;
+  /** Why the server's limits are unavailable. */
+  limitsMessage?: string;
   /** Current session cost preset (from Settings). */
   costPreset: 'quality' | 'economy';
   /** Current session provider (from Settings). */
   provider: 'openai' | 'anthropic';
   /** Session-custom leaders (optional; from SettingsPanel state). */
-  sessionCustomLeaders?: ActorConfig[];
+  sessionCustomLeaders?: ActorInput[];
   /** Called with the validated payload when the user confirms. */
   onConfirm: (payload: ForkConfirmPayload) => void;
   /** Called when the user dismisses without confirming. */
@@ -54,7 +58,7 @@ export interface ForkModalProps {
 
 export function ForkModal(props: ForkModalProps) {
   const {
-    parentArtifact, atTurn, maxTurns, costPreset, provider,
+    parentArtifact, atTurn, maxTurns, onePerTurn = false, limitsMessage, costPreset, provider,
     sessionCustomLeaders = [], onConfirm, onClose,
   } = props;
 
@@ -66,6 +70,8 @@ export function ForkModal(props: ForkModalProps) {
   const [actorIndex, setLeaderIndex] = useState(0);
   const [seedText, setSeedText] = useState('');
   const [customEventsText, setCustomEventsText] = useState('');
+  const eventFeedbackId = useId();
+  const limitsFeedbackId = useId();
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -75,19 +81,29 @@ export function ForkModal(props: ForkModalProps) {
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  const costEstimate = estimateForkCost(atTurn, maxTurns, costPreset, provider);
-  const turnsRemaining = Math.max(0, maxTurns - atTurn);
+  const firstPlayableTurn = atTurn + 1;
+  const turnsRemaining = maxTurns === undefined ? 0 : Math.max(0, maxTurns - atTurn);
+  const turnProblem = maxTurns !== undefined && turnsRemaining === 0
+    ? `No turns remain after ${labels.Time} ${atTurn}.`
+    : limitsMessage;
   const parentSeed = parentArtifact.metadata.seed;
+  const eventLines = maxTurns === undefined ? [] : inspectCustomEventLines(customEventsText, atTurn, maxTurns, { onePerTurn });
+  const eventProblems = eventLines.filter(line => line.status !== 'used');
+  const hasEventProblems = eventProblems.length > 0;
+  const forkDescription = [
+    ...(turnProblem ? [limitsFeedbackId] : []),
+    ...(hasEventProblems ? [eventFeedbackId] : []),
+  ].join(' ') || undefined;
 
   const handleConfirm = () => {
     const leader = presets[actorIndex];
-    if (!leader) return;
+    if (!leader || turnsRemaining === 0 || hasEventProblems) return;
     const parsedSeed = seedText.trim() ? parseInt(seedText, 10) : undefined;
     const seedOverride = parsedSeed !== undefined && Number.isFinite(parsedSeed)
       ? parsedSeed
       : undefined;
-    const customEvents = customEventsText.trim()
-      ? parseCustomEvents(customEventsText)
+    const customEvents = eventLines.length
+      ? eventLines.flatMap(line => line.status === 'used' ? [line.event] : [])
       : undefined;
     onConfirm({ parentArtifact, atTurn, leader, seedOverride, customEvents });
   };
@@ -165,23 +181,49 @@ export function ForkModal(props: ForkModalProps) {
         <details className={styles.advanced}>
           <summary>高级：自定义事件</summary>
           <textarea
+            aria-label="Custom events"
+            aria-invalid={hasEventProblems || undefined}
+            aria-describedby={hasEventProblems ? eventFeedbackId : undefined}
             rows={4}
             placeholder={
-              "每行一个事件，格式：“回合: 标题: 描述”\n" +
-              "示例：5: 物资补给: 救援带来可供使用 3 个月的食物。"
+              `每行一个事件，格式：“${labels.Time}: 标题: 描述”\n` +
+              `示例：${firstPlayableTurn}: 物资补给: 救援队送来可供使用 3 个月的食物。`
             }
             value={customEventsText}
             onChange={e => setCustomEventsText(e.target.value)}
           />
+          <div id={eventFeedbackId} role="status" className={`${styles.hint} ${styles.eventFeedback}`}>
+            {hasEventProblems && (
+              <>
+                <p>Fork is disabled until you fix or remove these lines.</p>
+                {eventProblems.map(line => (
+                  <p key={line.lineNumber}>
+                    {line.status === 'malformed'
+                      ? `Line ${line.lineNumber} is not in the form ${labels.Time}: title: description.`
+                      : line.status === 'same-turn'
+                        ? `Line ${line.lineNumber} is a second event for ${labels.Time} ${line.turn}. ` +
+                          `This fork keeps only the first, line ${line.firstLineNumber}.`
+                        : `Line ${line.lineNumber} is for ${labels.Time} ${line.turn}. ` +
+                          (line.status === 'before-fork'
+                            ? `This fork starts at ${labels.Time} ${firstPlayableTurn}.`
+                            : `This fork ends at ${labels.Time} ${maxTurns}.`)}
+                  </p>
+                ))}
+              </>
+            )}
+          </div>
         </details>
 
-        <div className={styles.costEstimate} role="status">
-          <span>预计费用</span>
-          <strong>{costEstimate}</strong>
-          <span className={styles.costDetail}>
-
-            用于 {turnsRemaining} 更多 {turnsRemaining === 1 ? labels.time : labels.times}
-          </span>
+        <div id={limitsFeedbackId} className={styles.costEstimate} role="status">
+          {turnProblem ? <span>{turnProblem}</span> : maxTurns !== undefined && (
+            <>
+              <span>预计费用</span>
+              <strong>{estimateForkCost(atTurn, maxTurns, costPreset, provider)}</strong>
+              <span className={styles.costDetail}>
+                剩余 {turnsRemaining} {turnsRemaining === 1 ? labels.time : labels.times}
+              </span>
+            </>
+          )}
         </div>
 
         <footer className={styles.footer}>
@@ -191,7 +233,8 @@ export function ForkModal(props: ForkModalProps) {
           <button
             type="button"
             onClick={handleConfirm}
-            disabled={presets.length === 0}
+            disabled={presets.length === 0 || turnsRemaining === 0 || hasEventProblems}
+            aria-describedby={forkDescription}
             className={styles.confirmButton}
           >
 

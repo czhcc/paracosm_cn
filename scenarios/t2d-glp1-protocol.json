@@ -4,6 +4,8 @@
   "version": "1.0.0",
   "engineArchetype": "closed_turn_based_settlement",
   "labels": {
+    "summary": "两位虚构医生跟踪同一名患者两年的照护过程。",
+    "fictionNote": "虚构场景，仅供仿真参考，不构成医疗建议。",
     "name": "2 型糖尿病与 GLP-1 照护",
     "shortName": "t2d-care",
     "populationNoun": "patients",

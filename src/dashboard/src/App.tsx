@@ -1,12 +1,14 @@
-import { useState, useCallback, useEffect, useMemo, useRef, createContext, useContext, Component, type ReactNode, type ErrorInfo } from 'react';
+import { RunExportProvenanceContext } from './components/shared/RunReportDownloads';
+import { AiWrittenPage } from './components/shared/AiWritten';
+import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef, createContext, useContext, Component, type ReactNode, type ErrorInfo } from 'react';
 import { ThemeProvider } from './theme/ThemeProvider';
 import { useScenario, type ScenarioClientPayload } from './hooks/useScenario';
 import { PAGE_TITLE } from './components/quickstart/first-screen/words';
-import { defaultRunSetup } from './run-payload';
-import { clearRunLaunchHandoff, emitLaunched, readRunLaunchHandoff } from './scenario-sync';
+import { clearRunLaunchHandoff, readRunLaunchHandoff } from './scenario-sync';
 import { ADMIN_TOKEN_HEADER, ADMIN_TOKEN_WHERE, adminTokenState, clearAdminToken, dropUnsendableAdminToken, readAdminToken, subscribeAdminToken } from './admin-token';
 import { deriveLabels } from './hooks/useScenarioLabels.helpers';
 import { useSSE, type SimEvent } from './hooks/useSSE';
+import { useRunPlayhead } from './hooks/useRunPlayhead';
 import { useGameState } from './hooks/useGameState';
 import { useGamePersistence } from './hooks/useGamePersistence';
 import { useLocalHistory } from './hooks/useLocalHistory';
@@ -39,38 +41,57 @@ import { ReplayBanner, ReplayNotFoundBanner } from './components/layout/ReplayBa
 // StudioTab as sub-tabs; App.tsx no longer needs them at top level.
 import { BranchesProvider } from './components/branches/BranchesContext';
 import { BranchesSyncer } from './components/branches/BranchesSyncer';
-import { LibraryTab } from './components/library/index.js';
-import { StudioTab } from './components/studio/StudioTab.js';
 import { QuickstartView } from './components/quickstart/QuickstartView';
+import type { RunEntry } from './components/quickstart/first-screen/StartBand';
+import { sendEvent } from './analytics/send';
 import { useCitationRegistry, CitationRegistryContext } from './hooks/useCitationRegistry';
 import { useToolRegistry, ToolRegistryContext } from './hooks/useToolRegistry';
 import { ForgeViewProvider } from './components/forge/ForgeViewProvider';
 import { TopBar } from './components/layout/TopBar';
-import { TabBar } from './components/layout/TabBar';
+import { ServerFactsProvider } from './components/quickstart/first-screen/useServerFacts';
+import { TAB_NAMES } from './components/layout/frameWords';
+import { lazyTab } from './components/layout/lazyTab';
 import { ProviderErrorBanner } from './components/layout/ProviderErrorBanner';
 // Toolbar merged into TopBar
 import { SimView } from './components/sim/SimView';
+import { PairRunHead, type RunHeadAction } from './components/sim/PairRunHead';
+import { EmptyTab } from './components/layout/EmptyTab';
+import { useOnline } from './components/quickstart/first-screen/useOnline';
+import { useMediaQuery } from './components/viz/grid/useMediaQuery';
 import type { RunArtifact } from '../../engine/schema/index.js';
-import { SettingsPanel } from './components/settings/SettingsPanel';
-import { ReportView } from './components/reports/ReportView';
 import { ChatPanel } from './components/chat/ChatPanel';
-import { SwarmViz } from './components/viz/SwarmViz';
+import type { SettingsPanelProps } from './components/settings/SettingsPanel';
+import type { StudioTabProps } from './components/studio/StudioTab';
 // The About tab has no panel here: setActiveTab sends it to the landing page at /
-import { Footer } from './components/layout/Footer';
+import { PageFoot } from './components/layout/PageFoot';
+import { RunStatusBar } from './components/layout/RunStatusBar';
 import { ToastProvider, useToast } from './components/shared/Toast';
 import { ShortcutsOverlay } from './components/shared/ShortcutsOverlay';
-import { GuidedTour } from './components/tour/GuidedTour';
 import { HowItWorksCard } from './components/quickstart/first-screen/HowItWorksCard';
 import { RunTurnsProvider } from './components/quickstart/first-screen/runTurns';
-import { DEMO_EVENTS } from './components/tour/demoData';
 import {
   createDashboardTabHref,
+  createSettingsKeyHref,
   createToolLogHref,
+  createWatchTurnHref,
   DASHBOARD_TABS,
   getDashboardTabAndSubFromHref,
   type DashboardTab,
 } from './tab-routing';
 import styles from './App.module.scss';
+
+const ReportView = lazyTab(() => import('./components/reports/ReportView'), 'ReportView');
+const StudioTab = lazyTab<StudioTabProps, 'StudioTab'>(
+  () => import('./components/studio/StudioTab'), 'StudioTab',
+);
+const SwarmViz = lazyTab(() => import('./components/viz/SwarmViz'), 'SwarmViz');
+type LibraryTabProps = NonNullable<Parameters<typeof import('./components/library/LibraryTab').LibraryTab>[0]>;
+const LibraryTab = lazyTab<LibraryTabProps, 'LibraryTab'>(
+  () => import('./components/library/LibraryTab'), 'LibraryTab',
+);
+const SettingsPanel = lazyTab<SettingsPanelProps, 'SettingsPanel'>(
+  () => import('./components/settings/SettingsPanel'), 'SettingsPanel',
+);
 
 // Scenario context available to all components. Exported so SSR tests
 // can wrap their renders with a stubbed scenario value without booting
@@ -129,7 +150,7 @@ export function useDashboardNavigation() {
   return ctx;
 }
 
-const RunStartContext = createContext<(runKey?: string) => void>(() => {});
+const RunStartContext = createContext<(runKey?: string, usedVisitorKey?: boolean) => void>(() => {});
 /**
  * What a Run control calls once the server has taken its run (the /setup
  * answer carries a redirect, or its status is ok): App leaves the Digital
@@ -199,27 +220,14 @@ function useReplaySessionId(): string | null {
   return id;
 }
 
-/**
- * Human-readable heading per dashboard tab. Used for the SR-only `<h1>`
- * inside `<main>` so the heading outline is well-formed on every view.
- */
-function tabHeadingFor(tab: DashboardTab): string {
-  switch (tab) {
-    case 'quickstart': return 'Paracosm — 快速开始';
-    case 'studio':     return 'Paracosm — 场景工作室';
-    case 'sim':        return 'Paracosm — 仿真';
-    case 'viz':        return 'Paracosm — 可视化';
-    case 'chat':       return 'Paracosm — 聊天';
-    case 'reports':    return 'Paracosm — 报告';
-    case 'library':    return 'Paracosm — 资料库';
-    case 'settings':   return 'Paracosm — 设置';
-    case 'about':      return 'Paracosm — 关于';
-    default:           return 'Paracosm';
-  }
-}
-
 /** The events of a page that holds no run of its own in another scenario. */
 const NO_EVENTS: SimEvent[] = [];
+/** A failed read of /admin-config for the server data gate is asked again after this long, then at twice the gap each time. */
+const ADMIN_CONFIG_RETRY_FIRST_MS = 2_000;
+/** The longest gap between two reads of /admin-config for that gate. */
+const ADMIN_CONFIG_RETRY_MAX_MS = 15_000;
+/** What the verdict banner reads for a fork that ran to its end: a fork runs one leader and gets no verdict. */
+const FORK_ENDED: Record<string, unknown> = { skipped: true, reason: 'single_actor_fork' };
 
 function AppContent() {
   const { scenario, ready: scenarioReady, failed: scenarioFailed, retryNow: retryScenario } = useScenario();
@@ -232,21 +240,24 @@ function AppContent() {
   const runClearedRef = useRef<(runKey: string) => void>(() => {});
   const handleRunCleared = useCallback((runKey: string) => runClearedRef.current(runKey), []);
   const sse = useSSE({ replaySessionId, scenarioId: scenarioReady ? scenario.id : null, onRunCleared: handleRunCleared });
-  const [launchedRunKey, setLaunchedRunKey] = useState(readRunLaunchHandoff);
+  const [launchedRun, setLaunchedRun] = useState(readRunLaunchHandoff);
+  const launchedRunKey = launchedRun?.runKey ?? null;
   useEffect(() => {
     if (launchedRunKey !== null) clearRunLaunchHandoff(launchedRunKey);
   }, [launchedRunKey]);
-  const [tourActive, setTourActive] = useState(false);
   // The How it works card: the header's key opens and closes it on every
   // tab. Nothing opens it by itself.
   const [howItWorksOpen, setHowItWorksOpen] = useState(false);
   const howItWorksKeyRef = useRef<HTMLButtonElement | null>(null);
-  const toggleHowItWorks = useCallback(() => setHowItWorksOpen(open => !open), []);
+  const toggleHowItWorks = useCallback(() => {
+    if (!howItWorksOpen) sendEvent('qs_how_open', {});
+    setHowItWorksOpen(!howItWorksOpen);
+  }, [howItWorksOpen]);
   const closeHowItWorks = useCallback(() => setHowItWorksOpen(false), []);
 
-  // Global verdict banner. Closable by the user; dismissal is keyed
-  // to the verdict's headline so a fresh run with a new verdict
-  // re-shows the banner even after the previous one was dismissed.
+  // Global verdict banner. Closable by the user; a dismissal belongs to
+  // the run it was made on, so the next run's banner shows, the same
+  // winner and headline included.
   const [verdictDismissedKey, setVerdictDismissedKey] = useState<string | null>(null);
   const [verdictModalOpen, setVerdictModalOpen] = useState(false);
 
@@ -267,22 +278,7 @@ function AppContent() {
     document.title = PAGE_TITLE;
   }, []);
 
-  // When tour is active, use demo events; otherwise use live SSE events.
-  // How the Event Log scrolls (it opens at its top and follows new events
-  // once the visitor scrolls to its end) lives inside EventLogPanel.
-  // Tour data swap. The tour ships with DEMO_EVENTS so first-time
-  // visitors with no run loaded see realistic content while the
-  // highlight walks through tabs. BUT — if the user already has real
-  // events in flight (their own Quickstart run, a loaded Library
-  // bundle, an in-progress sim), swapping to demo data on tour start
-  // would visibly trash everything they had on screen. Keep their
-  // data instead; the tour copy describes UI structure either way,
-  // and the structure is the same regardless of whose data fills it.
-  const useDemoData = tourActive && sse.events.length === 0;
-  const effectiveEvents = useDemoData ? DEMO_EVENTS : sse.events;
-  const effectiveComplete = useDemoData ? true : sse.isComplete;
-  // The results carry each decision's bar check, which the outcome cards show.
-  const gameState = useGameState(effectiveEvents, effectiveComplete, useDemoData ? undefined : sse.results);
+  const gameState = useGameState(sse.events, sse.isComplete, sse.results);
   // Names the run the page shows, the same saved file loaded twice as two
   // runs. The Chat tab's threads start afresh for each run, and the
   // verdict's export key drops what it said about the run before.
@@ -303,9 +299,8 @@ function AppContent() {
   const shareRunLink = shareLink.share;
   const clearShareLink = shareLink.clear;
   useForgeToasts({
-    events: effectiveEvents,
+    events: sse.events,
     replayDone: sse.replayDone,
-    tourActive,
   });
 
   const citationRegistry = useCitationRegistry(gameState);
@@ -321,6 +316,24 @@ function AppContent() {
   // so old deep links keep working.
   const initialRoute = getDashboardTabAndSubFromHref(window.location.href);
   const [activeTab, setActiveTabState] = useState<DashboardTab>(initialRoute.tab);
+  const [initialRunEntry] = useState<RunEntry>(() => {
+    try {
+      const from = new URL(document.referrer);
+      if (from.origin === window.location.origin && (from.pathname === '/' || from.pathname === '/index.html')) {
+        return 'from_landing';
+      }
+    } catch {
+      // Direct navigation can have an empty referrer.
+    }
+    return 'direct';
+  });
+  const visitedOtherTab = useRef(initialRoute.tab !== 'quickstart');
+  const runEntry = activeTab === 'quickstart' ? (visitedOtherTab.current ? 'from_tab' : initialRunEntry) : null;
+  const pageRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (activeTab !== 'quickstart') visitedOtherTab.current = true;
+    if (pageRef.current) pageRef.current.scrollTop = 0;
+  }, [activeTab]);
   const [studioInitialSubTab] = useState<'author' | 'branches'>(
     initialRoute.tab === 'studio' && initialRoute.sub === 'branches' ? 'branches' : 'author',
   );
@@ -336,8 +349,17 @@ function AppContent() {
     }
     if (tab === 'settings') setSettingsInitialSubTab('config');
     setActiveTabState(tab);
-    window.history.replaceState({}, '', createDashboardTabHref(window.location.href, tab));
+    window.history.replaceState(window.history.state, '', createDashboardTabHref(window.location.href, tab));
   }, []);
+  const openReportTurn = useCallback((href: string) => {
+    setActiveTabState('reports');
+    window.history.replaceState(window.history.state, '', href);
+  }, []);
+  const changeFrameTab = useCallback((tab: DashboardTab) => {
+    if (tab !== activeTab) sendEvent('tab_change', { to: tab });
+    setActiveTab(tab);
+  }, [activeTab, setActiveTab]);
+
   // The navigation components get. A trace's Show in Event Log opens the
   // Event Log with the tool's filter, and a toolbox actor's with that actor's:
   // the URL is written before the panel mounts, so EventLogPanel reads the
@@ -346,7 +368,7 @@ function AppContent() {
     if (options?.logTool || options?.logActor) {
       setSettingsInitialSubTab('log');
       setActiveTabState('settings');
-      window.history.replaceState({}, '', createToolLogHref(window.location.href, options.logTool ?? '', options.logActor));
+      window.history.replaceState(window.history.state, '', createToolLogHref(window.location.href, options.logTool ?? '', options.logActor));
       return;
     }
     setActiveTab(tab);
@@ -368,12 +390,19 @@ function AppContent() {
     }
   }, [activeTab]);
 
+  const savedStop = sse.stoppedByReader && sse.finishRunKey === sse.runKey;
   const handleSave = useCallback(() => {
+    // The server drops a run the reader stopped with its later frames, so
+    // the file records the Stop itself and reopens as a stopped run. The
+    // page's own events stay as they came: a fork keeps them as its history.
+    const events: SimEvent[] = savedStop && !sse.events.some(event => event.type === 'sim_aborted')
+      ? [...sse.events, { type: 'sim_aborted', leader: '', data: { reason: 'user_aborted' } }]
+      : sse.events;
     // Include verdict in the export so reload restores the end-of-sim
     // judgment (previously dropped — saves looked incomplete on load).
-    persistence.save(sse.events, sse.results, sse.verdict);
-    toast('success', "已保存", `已将 ${sse.events.length} 个事件${sse.verdict ? '及结论' : ''}保存到文件。`);
-  }, [sse.events, sse.results, sse.verdict, persistence, toast]);
+    persistence.save(events, sse.results, sse.verdict, sse.provenance);
+    toast('success', '已保存', `已将 ${events.length} 个事件${sse.verdict ? '及结论' : ''}保存到文件。`);
+  }, [savedStop, sse.events, sse.results, sse.verdict, sse.provenance, persistence, toast]);
 
   // Deep-link intent captured once at mount via useState lazy init.
   // Only populated when the initial URL has a valid `?load=<url>` param
@@ -452,15 +481,23 @@ function AppContent() {
 
   // An accepted launch takes the visitor from saved playback to their
   // own live stream. Other tab changes keep the replay address intact.
-  const showNewRun = useCallback((runKey?: string) => {
+  const showNewRun = useCallback((runKey?: string, usedVisitorKey = false) => {
     leaveDigitalTwin();
-    setLaunchedRunKey(runKey ?? null);
+    setLaunchedRun(runKey ? { runKey, usedVisitorKey } : null);
     const url = new URL(window.location.href);
-    if (!url.searchParams.has('replay')) return;
+    const wasReplay = url.searchParams.has('replay');
     url.searchParams.delete('replay');
-    window.history.replaceState(window.history.state, '', url.toString());
-    window.dispatchEvent(new PopStateEvent('popstate'));
+    window.history.replaceState(window.history.state, '', createWatchTurnHref(url.toString(), null));
+    if (wasReplay) window.dispatchEvent(new PopStateEvent('popstate'));
   }, [leaveDigitalTwin]);
+
+  // A run on this page's feed is running. A kept run or a run file loaded
+  // now would take the stream's next events into it, so loading waits until
+  // the run ends. A launch whose first frame has not come is not held: that
+  // frame opens a new run, which replaces what the page shows.
+  const runLive = gameState.isRunning;
+  const runLiveRef = useRef(runLive);
+  runLiveRef.current = runLive;
 
   const loadPreview = useLoadPreview({
     pickFile: async () => {
@@ -470,9 +507,14 @@ function AppContent() {
     },
     parseFile: persistence.parseFile,
     currentScenario: { id: scenario.id, name: scenario.labels.name },
-    onConfirm: ({ events, results, verdict }) => {
+    onConfirm: ({ events, results, verdict, provenance }) => {
+      // Every way in (Studio, a drop, a preview opened before the run began) ends here.
+      if (runLiveRef.current) {
+        toast('info', 'Run in progress', 'A run file opens once the run on screen ends.');
+        return;
+      }
       leaveDigitalTwin();
-      sse.loadEvents(events, results, verdict);
+      sse.loadEvents(events, results, verdict, provenance);
       clearShareLink();
       toast('info', '已加载', `已加载 ${events.length} 个事件。`);
       // Respect the share-link's `?tab=` when it was specified alongside
@@ -552,8 +594,8 @@ function AppContent() {
     leaveDigitalTwin();
     sse.reset();
     setUserTriggeredRun(false);
-    setLaunchedRunKey(null);
-    toast('info', '已清除本地数据', '浏览器缓存已清除，服务器保存的运行历史未更改。');
+    setLaunchedRun(null);
+    toast('info', '已清除本地数据', '已清除浏览器缓存。服务器上的运行历史仍可使用。');
     setActiveTab('settings');
   }, [persistence, sse, toast, leaveDigitalTwin]);
 
@@ -563,25 +605,42 @@ function AppContent() {
   // token is there, so a browser without one sends no extra request.
   const [adminTokenSaved, setAdminTokenSaved] = useState(() => adminTokenState() !== 'none');
   useEffect(() => subscribeAdminToken(() => setAdminTokenSaved(adminTokenState() !== 'none')), []);
-  // A request that fails, or is answered with an error, is asked again the
-  // next time the run actions menu opens, so one failed request does not
-  // hide the item for the rest of the page load.
+  // A request that fails, or is answered with an error, is asked again
+  // after 2 seconds, then at twice the gap up to 15, and at once when the
+  // run actions menu or the Settings controls open, so one failed request
+  // does not hide the item for the rest of the page load.
   const [serverAdminWrite, setServerAdminWrite] = useState<boolean | null>(null);
   const [adminConfigAsk, setAdminConfigAsk] = useState(0);
   const adminConfigFailedRef = useRef(false);
+  const adminConfigGapRef = useRef(ADMIN_CONFIG_RETRY_FIRST_MS);
   useEffect(() => {
     if (!adminTokenSaved || serverAdminWrite !== null) return;
     let live = true;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const failed = () => {
+      if (!live) return;
+      adminConfigFailedRef.current = true;
+      const gap = adminConfigGapRef.current;
+      adminConfigGapRef.current = Math.min(gap * 2, ADMIN_CONFIG_RETRY_MAX_MS);
+      retry = setTimeout(() => {
+        adminConfigFailedRef.current = false;
+        setAdminConfigAsk(n => n + 1);
+      }, gap);
+    };
     adminConfigFailedRef.current = false;
     fetch('/admin-config')
       .then(res => (res.ok ? res.json() : null))
       .then((config: { adminWrite?: unknown } | null) => {
         if (!live) return;
-        if (config) setServerAdminWrite(config.adminWrite === true);
-        else adminConfigFailedRef.current = true;
+        if (!config) return failed();
+        adminConfigGapRef.current = ADMIN_CONFIG_RETRY_FIRST_MS;
+        setServerAdminWrite(config.adminWrite === true);
       })
-      .catch(() => { if (live) adminConfigFailedRef.current = true; });
-    return () => { live = false; };
+      .catch(failed);
+    return () => {
+      live = false;
+      if (retry !== undefined) clearTimeout(retry);
+    };
   }, [adminTokenSaved, serverAdminWrite, adminConfigAsk]);
   const handleRunActionsOpen = useCallback(() => {
     if (!adminConfigFailedRef.current) return;
@@ -720,11 +779,6 @@ function AppContent() {
   // launch-stalled, rate-limited, and simulation errors. The server's
   // `replay_done` SSE marker stays in place for future transient UX.
 
-  // Where the visitor was looking before the guided tour took over, put
-  // back when the tour ends. Nothing opens the tour: no key starts it and it
-  // never starts by itself, on a first visit or any other.
-  const preTourTabRef = useRef<DashboardTab | null>(null);
-
   // Chat handoff from the VIZ drilldown. Sets the URL hash so
   // ChatPanel can read it on mount or on hashchange, then switches
   // tabs. Hash survives the tab switch so preselection works even
@@ -732,22 +786,6 @@ function AppContent() {
   const navigateToChat = useCallback((colonistName: string) => {
     window.location.hash = `chat=${encodeURIComponent(colonistName)}`;
     setActiveTab('chat');
-  }, [setActiveTab]);
-
-  const handleTourEnd = useCallback(() => {
-    setTourActive(false);
-    // Restore the tab the visitor was on before the tour started. Falls
-    // back to whatever tab the tour was last on when none was captured.
-    if (preTourTabRef.current) {
-      setActiveTab(preTourTabRef.current);
-      preTourTabRef.current = null;
-    }
-    // Mark the tour as seen, on both finish and skip.
-    try {
-      localStorage.setItem('paracosm:tourSeen', '1');
-    } catch {
-      /* silent — privacy mode or quota error, nothing we can do */
-    }
   }, [setActiveTab]);
 
   const handleCopySummary = useCallback(() => {
@@ -841,8 +879,7 @@ function AppContent() {
   // (and any other launch path that uses window.location.href to
   // navigate to /sim). Without this, a Quickstart Run → page reload →
   // /sim?tab=sim mount has launching=false, no events yet, and SSE
-  // already connected → SimView falls into the empty "No simulation
-  // running" state for 2-5s while the server queues + emits the first
+  // already connected → SimView falls into the empty Watch state for 2-5s while the server queues + emits the first
   // event. The flag clears in a useEffect once the first event lands
   // OR after a 30s safety timeout so a stuck launch doesn't pin the
   // spinner forever.
@@ -852,7 +889,7 @@ function AppContent() {
     catch { return false; }
   });
 
-  // Accumulator for /chat turn cost + tokens. Folded into the Footer's
+  // Accumulator for /chat turn cost + tokens. Folded into the run status bar's
   // `cost` prop so users see the real run-plus-chat total spend. Prior
   // behaviour: footer only counted simulation cost, chat turns billed
   // invisibly. Reset to zero whenever the sim event list empties —
@@ -954,24 +991,32 @@ function AppContent() {
     twinRunKeyRef.current = null;
     setInterventionRunning(null);
     sse.leaveOwnRun();
-    toast('error', "数字孪生运行失败", message);
+    setActiveTab('quickstart');
+    toast('error', '数字孪生运行失败', message);
     return true;
-  }, [sse, toast]);
+  }, [sse, setActiveTab, toast]);
+  const shownRunComplete = sse.isComplete && sse.finishRunKey === sse.runKey;
+  // The verdict of the run the page shows. A fork that ran to its end has
+  // none of its own: its banner says so, and `sse.verdict` stays its
+  // parent's for Reports, the SIM tab and a saved file.
+  const ownVerdict = sse.verdictRunKey === sse.runKey ? sse.verdict : null;
+  const forkEnded = sse.forkOutcome !== null && sse.forkOutcome.runKey === sse.runKey;
+  const shownRunVerdict = ownVerdict ?? (forkEnded ? FORK_ENDED : null);
   useTerminalToast({
     runKey: sse.runKey,
-    isComplete: sse.isComplete,
-    isAborted: sse.isAborted,
+    isComplete: shownRunComplete,
+    isAborted: sse.isAborted && sse.finishRunKey === sse.runKey,
     abortReason: sse.abortReason,
     resultsCount: sse.results.length,
-    hasVerdict: Boolean(sse.verdict),
+    hasVerdict: Boolean(shownRunVerdict),
     replayDone: sse.replayDone,
-    tourActive,
-    userTriggeredRun,
-    verdict: sse.verdict,
+    // Watch announces a confirmed Stop in its run status.
+    userTriggeredRun: userTriggeredRun && !sse.stoppedByReader,
+    verdict: shownRunVerdict,
   });
 
   // Local cache fallback: write completed runs to localStorage keyed
-  // by scenario shortName so the LOAD menu can surface them even when
+  // by scenario shortName so Library can show them even when
   // the server-side /sessions save was skipped (e.g. hosted container
   // lost the SQLite volume, or the run took a path that tripped one
   // of autoSaveOnComplete's guards). Dedup via the same fingerprint
@@ -979,10 +1024,11 @@ function AppContent() {
   // same data; bounded by the scenarioShortName key so switching
   // scenarios doesn't trample prior scenario caches.
   useEffect(() => {
-    if (tourActive) return;
-    if (!sse.isComplete) return;
+    if (!shownRunComplete) return;
     if (sse.events.length === 0) return;
-    const fingerprint = `cached:${scenario.labels.shortName}:${sse.events.length}:${sse.isAborted ? 'a' : 'c'}`;
+    const fingerprint = JSON.stringify([
+      scenario.labels.shortName, sse.runKey ?? replaySessionId, sse.events.length, sse.isAborted, sse.provenance,
+    ]);
     const storageKey = 'paracosm:lastCachedRunFingerprint';
     try {
       if (sessionStorage.getItem(storageKey) === fingerprint) return;
@@ -994,81 +1040,173 @@ function AppContent() {
       events: sse.events,
       results: sse.results,
       verdict: sse.verdict,
+      provenance: sse.provenance,
     });
   }, [
     sse.isComplete,
+    sse.runKey,
+    replaySessionId,
+    sse.provenance,
     sse.isAborted,
     sse.events,
     sse.results,
     sse.verdict,
     scenario.labels.shortName,
     history,
-    tourActive,
   ]);
 
-  useSimSavedToast({ events: sse.events, tourActive, userTriggeredRun });
+  useSimSavedToast({ savedEvent: sse.simSaved, runKey: sse.runKey, userTriggeredRun });
 
-  // The run the guided tour's last step starts, with the scenario's
-  // default settings. The Run tab's Start is the one control that starts a
-  // run; the tour, which nothing opens, is the only caller left here.
-  const handleRun = useCallback(async () => {
-    // Guard against double-fire: an early return here is the
-    // authoritative gate.
-    if (!scenarioReady) {
-      toast('info', "正在加载场景", "场景仍在加载，请稍后运行。");
-      return;
-    }
-    if (launching || gameState.isRunning) {
-      toast('info', "正在运行", "仿真正在运行，请等待完成或点击清空重置。");
-      return;
-    }
-    try {
-      setLaunching(true);
-      // Mark the run as user-triggered so the run-finish + cache-saved
-      // toasts unlock for this session. Cleared by handleClear / Wipe.
-      setUserTriggeredRun(true);
-      // Clear prior-run state on the client before launching a new sim.
-      // handleClear does this via sse.reset() but Run previously did not,
-      // so a user who loaded a completed run from cache and then hit Run
-      // saw the new sim's events append to the stale history. reset()
-      // also posts /clear to the server, naming the run the page held; it
-      // is awaited, so the /clear lands before the new run opens and never
-      // stops it. The server's /setup replaces the visitor's run anyway. A
-      // page that shows a Digital Twin keeps its events until the server
-      // takes the run, so a run the server refuses leaves the twin's
-      // progress and playback as they were: the new run opens with a key of
-      // its own, and the feed starts it clean then.
-      const showsTwin = twinRunKeyRef.current !== null || interventionArtifact !== null;
-      if (!showsTwin) await sse.reset();
-      // Switch to the sim tab immediately so the user sees the launching
-      // spinner there (the Run button on the empty state still works
-      // from any tab via the topbar).
-      setActiveTab('sim');
-      toast('info', 'Launching', "正在使用默认设置启动仿真…");
-      const res = await fetch('/setup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(defaultRunSetup(scenario)),
-      });
-      const data = await res.json();
-      if (res.status === 429) {
-        setLaunching(false);
-        toast('error', "请求过于频繁", data.error || "仿真请求过多");
-      } else if (!data.redirect) {
-        setLaunching(false);
-        toast('error', "启动失败", data.error || "未知错误");
-      } else {
-        emitLaunched(window, data.visitorId);
-        // The server took the run: switch to its live stream.
-        showNewRun();
+  // A Digital Twin can run in a different scenario and use its own event feed.
+  const showsDigitalTwin = interventionRunning !== null || interventionArtifact !== null;
+  // A twin the provider stopped, or a signal cancelled, returns its partial
+  // artifact marked as the server marks its stream: aborted.
+  const stoppedArtifact = interventionArtifact as (RunArtifact & { aborted?: unknown; providerError?: unknown }) | null;
+  const twinStopped = stoppedArtifact !== null && (stoppedArtifact.aborted === true || !!stoppedArtifact.providerError);
+  const runExists = (sse.runFacts?.leaders === 2 && sse.runKey !== null) || sse.events.length > 0 || sse.isComplete || launching || showsDigitalTwin;
+  const canRecoverVisitorKey = activeTab === 'sim'
+    && replaySessionId === null
+    && launchedRun?.usedVisitorKey === true
+    && launchedRun.runKey === sse.runKey
+    && sse.providerError?.kind === 'auth';
+  // The status bar's spend is the run its progress shows: a Digital Twin's
+  // own when the page shows one.
+  const shownRunCost = (showsDigitalTwin ? interventionState : gameState).cost;
+  const pairWatch = !showsDigitalTwin && gameState.actorIds.length === 2;
+  const pairIdentity = pairWatch
+    ? sse.runKey ?? (replaySessionId ? `replay:${replaySessionId}` : `recording:${sse.loadedRuns}`)
+    : null;
+  const pairTurns = useMemo(() => {
+    if (!pairWatch) return [];
+    const turns = new Set<number>();
+    for (const id of gameState.actorIds) {
+      for (const event of gameState.actors[id].events) {
+        if (event.turn !== undefined && event.turn > 0) turns.add(event.turn);
       }
-      // Success path: leave launching=true; the effect above clears it
-      // when the first SSE event arrives.
-    } catch (err) {
-      setLaunching(false);
-      toast('error', "启动失败", String(err));
     }
-  }, [scenario, scenarioReady, toast, setActiveTab, launching, gameState.isRunning, sse, showNewRun, interventionArtifact]);
+    return [...turns].sort((a, b) => a - b);
+  }, [gameState, pairWatch]);
+  const stoppedPair = pairWatch && (gameState.isAborted || sse.isAborted);
+  // Older saved streams can finish without sending a verdict or the live
+  // feed's replay marker. Their recorded completion still ends playback.
+  // A live pair can finish without a verdict too: its economics profile
+  // skips the verdict (complete carries verdictSkipped alone), or the
+  // verdict call failed. The run's own completion ends playback; a verdict
+  // the run sends comes before it. A fork under a parent leader's name keeps
+  // the parent pair's history and verdict: its end never opens the pair's.
+  const pairEndReady = pairWatch && !stoppedPair && sse.isComplete &&
+    Boolean(ownVerdict?.winner || ownVerdict?.skipped ||
+      replaySessionId || sse.loadedRuns && !sse.runKey && sse.replayDone ||
+      sse.runKey !== null && shownRunComplete && !forkEnded);
+  const playhead = useRunPlayhead(pairIdentity, pairTurns, pairEndReady);
+  const showRunHead = activeTab === 'sim' && !showsDigitalTwin && replaySessionId === null &&
+    (pairWatch || sse.runFacts?.leaders === 2) && runExists;
+  const showPairUsage = sse.runFacts?.payer === 'own';
+  const showStatusCost = showsDigitalTwin || showPairUsage;
+  const phoneHead = useMediaQuery('(width < 600px)');
+  const online = useOnline();
+  const offline = !online || sse.status === 'error';
+  const [recovered, setRecovered] = useState(false);
+  const wasOffline = useRef(false);
+  useEffect(() => {
+    if (!showRunHead) {
+      wasOffline.current = false;
+      setRecovered(false);
+      return;
+    }
+    if (offline) {
+      wasOffline.current = true;
+      setRecovered(false);
+    } else if (wasOffline.current && sse.status === 'connected') {
+      wasOffline.current = false;
+      setRecovered(true);
+    }
+  }, [offline, showRunHead, sse.status]);
+
+  const [runHeadPanel, setRunHeadPanel] = useState<{ identity: string; action: RunHeadAction } | null>(null);
+  const [stopFeedback, setStopFeedback] = useState<{ identity: string; text: string } | null>(null);
+  const stoppingKey = useRef<string | null>(null);
+  const [stopping, setStopping] = useState<string | null>(null);
+  const action = runHeadPanel?.identity === shownRun ? runHeadPanel.action : null;
+  const stopMessage = stopFeedback?.identity === shownRun ? stopFeedback.text : null;
+  const turns = sse.runFacts?.turns ?? gameState.maxTurns;
+  const newest = playhead.newest;
+  const lastTurn = newest ?? Math.max(gameState.turn, 1);
+  const canStop = showRunHead && sse.runKey !== null && !sse.isComplete && !sse.isAborted;
+  const openRunHeadPanel = (nextAction: RunHeadAction) => {
+    setRunHeadPanel({ identity: shownRun, action: nextAction });
+  };
+  const askStop = () => {
+    sendEvent('watch_stop', { step: 'asked' });
+    setStopFeedback(null);
+    openRunHeadPanel('stop');
+  };
+  const keepWatching = () => {
+    sendEvent('watch_stop', { step: 'kept_watching' });
+    openRunHeadPanel(null);
+  };
+  const confirmStop = async () => {
+    const key = sse.runKey;
+    if (key === null || stoppingKey.current === key) return;
+    stoppingKey.current = key;
+    setStopping(key);
+    sendEvent('watch_stop', { step: 'confirmed' });
+    const result = await sse.stopRun(key);
+    if (stoppingKey.current !== key) return;
+    stoppingKey.current = null;
+    setStopping(null);
+    if (result === 'stale') return;
+    openRunHeadPanel(null);
+    const messages = {
+      ended: 'The run has already ended.',
+      replaced: 'Another run replaced this one.',
+      failed: 'Stop did not reach the server.',
+    };
+    if (result !== 'stopped') setStopFeedback({ identity: shownRun, text: messages[result] });
+    if (result === 'failed') requestAnimationFrame(() => {
+      const retry = document.getElementById(phoneHead && sse.runFacts?.payer !== 'own' ? 'run-actions-key' : 'watch-stop-key');
+      retry?.focus();
+    });
+  };
+  const reason = sse.abortReason?.reason;
+  // A reader's Stop, on this page or in a file saved after it.
+  const readerStopped = sse.stoppedByReader || sse.isAborted && reason === 'user_aborted';
+  let runState = 'Starting the run. Turn 1 is on its way.';
+  if (readerStopped) runState = `You stopped the run at turn ${sse.abortReason?.completedTurns ?? lastTurn}.`;
+  else if (sse.isAborted) {
+    const explanation = sse.providerError || reason === 'provider_error' ? 'the model provider returned an error'
+      : reason === 'another_run_started' ? 'you started another run'
+      : reason === 'server_restarted' ? 'the server restarted before the run finished'
+      : reason === 'quota_exhausted' ? 'the provider ran out of credits'
+      : reason === 'client_disconnected' ? 'the browser disconnected before the run finished'
+      : 'the server interrupted it';
+    runState = `The run stopped at turn ${sse.abortReason?.completedTurns ?? lastTurn}: ${explanation}.`;
+  } else if (sse.isComplete) runState = 'The run is over.';
+  else if (offline) runState = 'You are offline. Turns that arrive while you are away show when you are back.';
+  else if (newest !== null) runState = newest >= turns ? 'The verdict is on its way.' : `Turn ${newest + 1} is on its way.`;
+  const watchEntered = useRef<string | null>(null);
+  const watchEndSeen = useRef(new Set<string>());
+  const viewingPair = activeTab === 'sim' && (showRunHead || pairWatch);
+  useEffect(() => {
+    if (!viewingPair) {
+      watchEntered.current = null;
+      return;
+    }
+    const identity = replaySessionId ?? pairIdentity ?? sse.runKey;
+    if (!identity || watchEntered.current === identity) return;
+    watchEntered.current = identity;
+    sendEvent('watch_view', { size: 'pair', state: replaySessionId ? 'saved' : sse.isComplete ? 'ended' : 'running' });
+  }, [viewingPair, replaySessionId, pairIdentity, sse.runKey, sse.isComplete]);
+  useEffect(() => {
+    if (!viewingPair || !pairIdentity || watchEndSeen.current.has(pairIdentity)) return;
+    if (playhead.selected !== 'end' && !sse.stoppedByReader) return;
+    watchEndSeen.current.add(pairIdentity);
+    sendEvent('watch_end_seen', {
+      kind: sse.stoppedByReader ? 'stopped' : ownVerdict?.winner ? 'pair' : 'skipped',
+      reached: sse.stoppedByReader ? 'key' : playhead.reached,
+    });
+  }, [viewingPair, pairIdentity, playhead.selected, playhead.reached, ownVerdict, sse.stoppedByReader]);
+  const wipeServer = adminTokenSaved && serverAdminWrite === true ? handleWipeServer : undefined;
 
   return (
     <BranchesProvider>
@@ -1079,69 +1217,50 @@ function AppContent() {
       <ScenarioLoadContext.Provider value={scenarioLoad}>
        <CitationRegistryContext.Provider value={citationRegistry}>
         <ToolRegistryContext.Provider value={toolRegistry}>
+        <RunExportProvenanceContext.Provider value={sse.provenance}>
         <ForgeViewProvider state={gameState} runKey={sse.runKey ?? null} sessionId={currentSessionId} showToolLog={showToolLog}>
         <BranchesSyncer sse={sse} />
-        {/* Skip link: keyboard users land on this first, jumping past
-            the long tab/header chrome to the active tabpanel. The CSS
-            visually hides it until :focus per the .skip-to-content
-            class in theme/tokens.css. */}
-        <a className="skip-to-content" href="#main-content">跳到主要内容</a>
         <div className={`scanline-overlay ${styles.shell} ${activeTab === 'viz' ? styles.vizShortScroll : ''}`}>
           {sse.providerError && !bannerDismissed ? (
             <ProviderErrorBanner
               providerError={sse.providerError}
+              settingsKeyHref={canRecoverVisitorKey ? createSettingsKeyHref(window.location.href, sse.providerError?.provider) : undefined}
               onDismiss={() => setBannerDismissed(true)}
             />
           ) : null}
-          {replaySessionId && sse.status === 'replay_not_found' ? (
+          {activeTab !== 'sim' && replaySessionId && sse.status === 'replay_not_found' ? (
             <ReplayNotFoundBanner replaySessionId={replaySessionId} />
           ) : null}
-          {replaySessionId && sse.status !== 'replay_not_found' ? (
+          {activeTab !== 'sim' && replaySessionId && sse.status !== 'replay_not_found' ? (
             <ReplayBanner replaySessionId={replaySessionId} />
           ) : null}
           <TopBar
+            activeTab={activeTab}
+            onTabChange={changeFrameTab}
             scenario={scenario}
-            sse={sse}
-            gameState={gameState}
+            hasEvents={Object.values(gameState.actors).some(actor => actor.events.length > 0)}
             onSave={handleSave}
-            onLoad={handleLoad}
             onClear={handleClear}
-            onWipeServer={adminTokenSaved && serverAdminWrite === true ? handleWipeServer : undefined}
+            onWipeServer={wipeServer}
             onRunActionsOpen={handleRunActionsOpen}
+            onWatchStop={canStop && action !== 'stop' && phoneHead && sse.runFacts?.payer !== 'own' ? askStop : undefined}
+            onRunDetails={showRunHead && sse.runKey ? () => openRunHeadPanel('details') : undefined}
             onHowItWorks={toggleHowItWorks}
             howItWorksOpen={howItWorksOpen}
             howItWorksKeyRef={howItWorksKeyRef}
             onCopy={handleCopySummary}
             onShareViz={currentSessionId ? handleShareViz : undefined}
-            launching={launching}
-            history={history.entries}
-            onRestoreHistory={(entry) => { leaveDigitalTwin(); clearShareLink(); history.restore(entry, sse.loadEvents); }}
-            onClearHistory={() => {
-              // Clear all browser-side state — the local LOAD-menu
-              // ring, the localStorage event-cache, the in-memory SSE
-              // state (which feeds Sim/Constellation/EventLog), and
-              // the userTriggeredRun toast gate. On the server, as Clear
-              // local data in the run actions menu, POST /clear lets go of
-              // this browser's run and stops it while it runs. Run
-              // history, saved sessions and output files are Delete server
-              // data's, in the run actions menu.
-              history.clear();
-              persistence.clearCache();
-              leaveDigitalTwin();
-              sse.reset();
-              setUserTriggeredRun(false);
-              setLaunchedRunKey(null);
-            }}
+            runExists={runExists}
           />
-          <TabBar active={activeTab} onTabChange={setActiveTab} scenario={scenario} />
           {/* In the page's flow under the tabs, so it covers none of the top bar's keys. */}
           {shareLink.shared && (
             <ShareLinkNote shared={shareLink.shared} onClose={shareLink.clear} />
           )}
           {/* The banner and finish notices share the launch gate. */}
-          {userTriggeredRun && (
+          {userTriggeredRun && !(activeTab === 'sim' && gameState.actorIds.length === 2) && (
             <VerdictBanner
-              verdict={sse.verdict}
+              verdict={shownRunVerdict}
+              runIdentity={shownRun}
               currentTurn={gameState.turn}
               maxTurns={gameState.maxTurns}
               dismissedKey={verdictDismissedKey}
@@ -1151,232 +1270,274 @@ function AppContent() {
             />
           )}
 
-          <main
-            id="main-content"
-            // tabIndex={-1} so the skip link's #main-content anchor
-            // actually translates focus into the main region. Without
-            // this, browsers scroll to the target but leave focus on
-            // the <a> itself, defeating the skip-link purpose.
-            tabIndex={-1}
-            className={`flex-1 overflow-hidden ${styles.main}`}
-            role="main"
-            aria-label={`${({ quickstart: '快速开始', studio: '场景工作室', sim: '仿真', viz: '可视化', chat: '聊天', reports: '报告', library: '资料库', settings: '设置', about: '关于' } as Record<string, string>)[activeTab] ?? activeTab}页面`}
-          >
-            {/* SR-only h1 anchors the heading hierarchy per tab. Sighted
-                users see the visible TabBar + view chrome; AT users
-                land on a real <h1> on every tab so the page outline
-                reads "Paracosm > <Tab Name>" instead of "no h1 found".
-                Per-tab views can still emit their own h2/h3 for
-                section structure. */}
-            {/* The Run tab's first screen shows its own visible h1, the
-                scenario's name, so the page keeps one h1 there. */}
-            {activeTab !== 'quickstart' && <h1 className="sr-only">{tabHeadingFor(activeTab)}</h1>}
-            {/* QuickstartView stays mounted across tab switches so an in-
-                flight compile/research/actors run survives navigation. The
-                handleSeedReady pipeline is a chain of long fetches (compile
-                up to 5 min on first-paste, ground-scenario, generate-actors,
-                /setup) that drive local Phase state via setState — unmount
-                during any of those would silently drop the user back on the
-                input form when they returned, even though the server-side
-                work was still in progress. Hidden via display:none + the
-                `hidden` attribute so the panel exits layout AND the a11y
-                tree on inactive tabs while preserving every promise + state
-                slot. ChatPanel uses the same pattern to keep per-agent
-                threads alive. */}
-            <section
-              role="tabpanel"
-              id="tabpanel-quickstart"
-              aria-labelledby="tab-quickstart"
-              hidden={activeTab !== 'quickstart'}
-              // tabIndex={-1}: panel contains its own focusable
-              // descendants (buttons, inputs, etc.), so per ARIA APG
-              // we don't insert an extra Tab stop on the panel
-              // itself. -1 keeps it programmatically focusable for
-              // skip-link / future activation handlers.
+          <div className={styles.page} ref={pageRef}>
+            <main
+              id="main-content"
+              // tabIndex={-1} so the skip link's #main-content anchor
+              // actually translates focus into the main region. Without
+              // this, browsers scroll to the target but leave focus on
+              // the <a> itself, defeating the skip-link purpose.
               tabIndex={-1}
-              className={activeTab === 'quickstart' ? styles.tabPanel : styles.tabPanelHidden}
+              className={styles.main}
+              role="main"
+              data-run-connection={sse.status}
+              aria-label={TAB_NAMES[activeTab]}
             >
-              <QuickstartView
-                sse={sse}
-                sessionId={replaySessionId ?? undefined}
-                onRunStarted={leaveDigitalTwin}
-                showsDigitalTwin={interventionRunning !== null || interventionArtifact !== null}
-                onInterventionStart={handleInterventionStart}
-                onInterventionResult={handleInterventionResult}
-                onInterventionError={handleInterventionError}
-              />
-            </section>
-
-            {activeTab === 'sim' && (
+              {/* SR-only h1 anchors the heading hierarchy per tab. Sighted
+                  users see the visible TabBar + view chrome; AT users
+                  land on a real <h1> on every tab so the page outline
+                  reads the tab name instead of "no h1 found".
+                  Per-tab views can still emit their own h2/h3 for
+                  section structure. */}
+              {/* The Run tab's first screen shows its own visible h1, the
+                  scenario's name, so the page keeps one h1 there. */}
+              {activeTab !== 'quickstart' && <h1 className="sr-only">{TAB_NAMES[activeTab]}</h1>}
+              {/* QuickstartView stays mounted across tab switches so an in-
+                  flight compile/research/actors run survives navigation. The
+                  handleSeedReady pipeline is a chain of long fetches (compile
+                  up to 5 min on first-paste, ground-scenario, generate-actors,
+                  /setup) that drive local Phase state via setState — unmount
+                  during any of those would silently drop the user back on the
+                  input form when they returned, even though the server-side
+                  work was still in progress. Hidden via display:none + the
+                  `hidden` attribute so the panel exits layout AND the a11y
+                  tree on inactive tabs while preserving every promise + state
+                  slot. ChatPanel uses the same pattern to keep per-agent
+                  threads alive. */}
               <section
-                role="tabpanel"
-                id="tabpanel-sim"
-                aria-labelledby="tab-sim"
+                id="tabpanel-quickstart"
+                aria-label={TAB_NAMES.quickstart}
+                hidden={activeTab !== 'quickstart'}
                 // tabIndex={-1}: panel contains its own focusable
                 // descendants (buttons, inputs, etc.), so per ARIA APG
                 // we don't insert an extra Tab stop on the panel
                 // itself. -1 keeps it programmatically focusable for
                 // skip-link / future activation handlers.
                 tabIndex={-1}
-                className={styles.tabPanel}
+                className={activeTab === 'quickstart' ? styles.tabPanel : styles.tabPanelHidden}
               >
-                <SimView
-                  state={gameState}
-                  sseStatus={sse.status}
-                  verdict={sse.verdict}
-                  shownRun={shownRun}
-                  launching={launching}
-                  interventionArtifact={interventionArtifact}
-                  interventionRunning={interventionRunning}
-                  interventionState={interventionState}
-                  onInterventionDismiss={handleInterventionDismiss}
-                  forceLayout={tourActive ? 'side-by-side' : undefined}
+                <QuickstartView
+                  entry={runEntry}
+                  sse={sse}
+                  sessionId={replaySessionId ?? undefined}
+                  onRunStarted={leaveDigitalTwin}
+                  showsDigitalTwin={showsDigitalTwin}
+                  onInterventionStart={handleInterventionStart}
+                  onInterventionResult={handleInterventionResult}
+                  onInterventionError={handleInterventionError}
                 />
               </section>
-            )}
 
-            {activeTab === 'viz' && (
+              {activeTab === 'sim' && (
+                <section
+                  id="tabpanel-sim"
+                  aria-label={TAB_NAMES.sim}
+                  // tabIndex={-1}: panel contains its own focusable
+                  // descendants (buttons, inputs, etc.), so per ARIA APG
+                  // we don't insert an extra Tab stop on the panel
+                  // itself. -1 keeps it programmatically focusable for
+                  // skip-link / future activation handlers.
+                  tabIndex={-1}
+                  className={styles.tabPanel}
+                >
+                  {replaySessionId && sse.status !== 'replay_not_found' &&
+                    <ReplayBanner watch replaySessionId={replaySessionId} />}
+                  {showRunHead &&
+                    <PairRunHead facts={sse.runFacts} scenario={scenario.labels.name} turns={turns}
+                      status={runState} warning={offline || (sse.isAborted && !readerStopped)}
+                      recoveryHref={sse.isAborted && !readerStopped ? '/sim?tab=quickstart' : undefined}
+                      recovered={recovered} models={sse.provenance?.models} toolCount={toolRegistry.counts.tools}
+                      spend={gameState.cost?.totalCostUSD ?? 0} canStop={canStop} action={action}
+                      stopping={stopping !== null && stopping === sse.runKey}
+                      stopMessage={stopMessage}
+                      onAskStop={askStop} onKeepWatching={keepWatching} onConfirmStop={confirmStop}
+                      onCloseDetails={() => openRunHeadPanel(null)} />}
+                  {sse.status === 'replay_not_found' ? <EmptyTab kind="watch" missingReplay /> : <SimView
+                    state={gameState}
+                    sseStatus={sse.status}
+                    openReportTurn={openReportTurn}
+                    playhead={playhead}
+                    pairTurns={pairTurns}
+                    stoppedPair={stoppedPair}
+                    verdict={sse.verdict}
+                    shownRun={shownRun}
+                    launching={launching}
+                    interventionArtifact={interventionArtifact}
+                    interventionRunning={interventionRunning}
+                    interventionState={interventionState}
+                    onInterventionDismiss={handleInterventionDismiss}
+                    watchRun={showRunHead}
+                  />}
+                </section>
+              )}
+
+              {activeTab === 'viz' && (
+                <section
+                  id="tabpanel-viz"
+                  aria-label={TAB_NAMES.viz}
+                  // tabIndex={-1}: panel contains its own focusable
+                  // descendants (buttons, inputs, etc.), so per ARIA APG
+                  // we don't insert an extra Tab stop on the panel
+                  // itself. -1 keeps it programmatically focusable for
+                  // skip-link / future activation handlers.
+                  tabIndex={-1}
+                  className={styles.tabPanel}
+                >
+                  <SwarmViz key={shownRun} state={gameState} playhead={pairWatch ? playhead : undefined} stoppedPair={stoppedPair} isReplay={replaySessionId !== null} onNavigateToChat={navigateToChat} />
+                </section>
+              )}
+
+              {activeTab === 'settings' && (
+                <section
+                  id="tabpanel-settings"
+                  aria-label={TAB_NAMES.settings}
+                  // tabIndex={-1}: panel contains its own focusable
+                  // descendants (buttons, inputs, etc.), so per ARIA APG
+                  // we don't insert an extra Tab stop on the panel
+                  // itself. -1 keeps it programmatically focusable for
+                  // skip-link / future activation handlers.
+                  tabIndex={-1}
+                  className={styles.tabPanel}
+                >
+                  <SettingsPanel
+                    events={sse.events}
+                    initialSubTab={settingsInitialSubTab}
+                    onClearLocal={handleClear}
+                    onWipeServer={wipeServer}
+                    onOpenStoredData={handleRunActionsOpen}
+                  />
+                </section>
+              )}
+
+              {activeTab === 'reports' && (
+                <section
+                  id="tabpanel-reports"
+                  aria-label={TAB_NAMES.reports}
+                  // tabIndex={-1}: panel contains its own focusable
+                  // descendants (buttons, inputs, etc.), so per ARIA APG
+                  // we don't insert an extra Tab stop on the panel
+                  // itself. -1 keeps it programmatically focusable for
+                  // skip-link / future activation handlers.
+                  tabIndex={-1}
+                  className={styles.tabPanel}
+                >
+                  <ReportView state={showPairUsage ? gameState : {
+                    ...gameState, cost: { totalTokens: 0, totalCostUSD: 0, llmCalls: 0 }, costByActor: {},
+                  }} verdict={sse.verdict} shownRun={shownRun} reportSections={scenario.ui.reportSections} />
+                </section>
+              )}
+
+              {activeTab === 'library' && (
+                <section
+                  id="tabpanel-library"
+                  aria-label={TAB_NAMES.library}
+                  // tabIndex={-1}: panel contains its own focusable
+                  // descendants (buttons, inputs, etc.), so per ARIA APG
+                  // we don't insert an extra Tab stop on the panel
+                  // itself. -1 keeps it programmatically focusable for
+                  // skip-link / future activation handlers.
+                  tabIndex={-1}
+                  className={styles.tabPanel}
+                >
+                  <LibraryTab savedRuns={{
+                    history: history.entries,
+                    // A started run whose first frame has not come is open too.
+                    runOpen: sse.events.length > 0 || launching,
+                    runLive,
+                    onRestore: (entry) => {
+                      leaveDigitalTwin();
+                      clearShareLink();
+                      history.restore(entry, sse.loadEvents);
+                      setActiveTab('sim');
+                    },
+                    onClear: () => {
+                      history.clear();
+                      persistence.clearCache();
+                      leaveDigitalTwin();
+                      void sse.reset();
+                      setUserTriggeredRun(false);
+                      setLaunchedRun(null);
+                    },
+                  }} />
+                </section>
+              )}
+
+              {activeTab === 'studio' && (
+                <section
+                  id="tabpanel-studio"
+                  aria-label={TAB_NAMES.studio}
+                  // tabIndex={-1}: panel contains its own focusable
+                  // descendants (buttons, inputs, etc.), so per ARIA APG
+                  // we don't insert an extra Tab stop on the panel
+                  // itself. -1 keeps it programmatically focusable for
+                  // skip-link / future activation handlers.
+                  tabIndex={-1}
+                  className={styles.tabPanel}
+                >
+                  <StudioTab initialSubTab={studioInitialSubTab} onOpenRunFile={runLive ? undefined : handleLoad} />
+                </section>
+              )}
+
+              {/* ChatPanel stays mounted across tab switches so per-agent
+                  message threads survive when the user jumps to Sim / Reports
+                  / Viz and comes back. ChatPanel owns the `threads` Map in
+                  local state; unmounting on tab change dropped every
+                  conversation the moment the user navigated away. Other tabs
+                  (Sim, Viz, Settings, Reports, Log) have no user-generated
+                  state at risk and stay on the unmount-on-switch pattern.
+
+                  Hide path: `display: none` via .chatSurfaceHidden — that
+                  alone removes the subtree from layout, the a11y tree, and
+                  tab order. Do NOT switch to visibility/opacity hiding
+                  without auditing chat input + send button focus order
+                  (would create a hidden-but-focusable trap).
+
+                  Keyed on the run the page shows (its key, or which run
+                  loaded from a file or from history it is): a new run, the
+                  same scenario with the same people included, mounts a fresh
+                  panel, so no thread and no history from the last run shows
+                  or goes to /chat. A reconnect replays the same key and keeps
+                  the threads. */}
               <section
-                role="tabpanel"
-                id="tabpanel-viz"
-                aria-labelledby="tab-viz"
-                // tabIndex={-1}: panel contains its own focusable
-                // descendants (buttons, inputs, etc.), so per ARIA APG
-                // we don't insert an extra Tab stop on the panel
-                // itself. -1 keeps it programmatically focusable for
-                // skip-link / future activation handlers.
+                id="tabpanel-chat"
+                aria-label={TAB_NAMES.chat}
                 tabIndex={-1}
-                className={styles.tabPanel}
+                className={activeTab === 'chat' ? styles.chatSurfaceVisible : styles.chatSurfaceHidden}
               >
-                <SwarmViz state={gameState} isReplay={replaySessionId !== null} onNavigateToChat={navigateToChat} />
+                {replaySessionId
+                  ? <p>Start your own run to chat with its characters.</p>
+                  : <ChatPanel key={shownRun} state={gameState} onChatUsage={handleChatUsage} />}
               </section>
-            )}
 
-            {activeTab === 'settings' && (
-              <section
-                role="tabpanel"
-                id="tabpanel-settings"
-                aria-labelledby="tab-settings"
-                // tabIndex={-1}: panel contains its own focusable
-                // descendants (buttons, inputs, etc.), so per ARIA APG
-                // we don't insert an extra Tab stop on the panel
-                // itself. -1 keeps it programmatically focusable for
-                // skip-link / future activation handlers.
-                tabIndex={-1}
-                className={styles.tabPanel}
-              >
-                <SettingsPanel
-                  events={effectiveEvents}
-                  initialSubTab={settingsInitialSubTab}
-                />
-              </section>
-            )}
+              {/* LOG moved into SETTINGS as a sub-tab; EventLogPanel is now
+                  rendered inside SettingsPanel when its sub-tab is 'log'. */}
 
-            {activeTab === 'reports' && (
-              <section
-                role="tabpanel"
-                id="tabpanel-reports"
-                aria-labelledby="tab-reports"
-                // tabIndex={-1}: panel contains its own focusable
-                // descendants (buttons, inputs, etc.), so per ARIA APG
-                // we don't insert an extra Tab stop on the panel
-                // itself. -1 keeps it programmatically focusable for
-                // skip-link / future activation handlers.
-                tabIndex={-1}
-                className={styles.tabPanel}
-              >
-                <ReportView state={gameState} verdict={sse.verdict} shownRun={shownRun} reportSections={scenario.ui.reportSections} />
-              </section>
-            )}
-
-            {activeTab === 'library' && (
-              <section
-                role="tabpanel"
-                id="tabpanel-library"
-                aria-labelledby="tab-library"
-                // tabIndex={-1}: panel contains its own focusable
-                // descendants (buttons, inputs, etc.), so per ARIA APG
-                // we don't insert an extra Tab stop on the panel
-                // itself. -1 keeps it programmatically focusable for
-                // skip-link / future activation handlers.
-                tabIndex={-1}
-                className={styles.tabPanel}
-              >
-                <LibraryTab />
-              </section>
-            )}
-
-            {activeTab === 'studio' && (
-              <section
-                role="tabpanel"
-                id="tabpanel-studio"
-                aria-labelledby="tab-studio"
-                // tabIndex={-1}: panel contains its own focusable
-                // descendants (buttons, inputs, etc.), so per ARIA APG
-                // we don't insert an extra Tab stop on the panel
-                // itself. -1 keeps it programmatically focusable for
-                // skip-link / future activation handlers.
-                tabIndex={-1}
-                className={styles.tabPanel}
-              >
-                <StudioTab initialSubTab={studioInitialSubTab} />
-              </section>
-            )}
-
-            {/* ChatPanel stays mounted across tab switches so per-agent
-                message threads survive when the user jumps to Sim / Reports
-                / Viz and comes back. ChatPanel owns the `threads` Map in
-                local state; unmounting on tab change dropped every
-                conversation the moment the user navigated away. Other tabs
-                (Sim, Viz, Settings, Reports, Log) have no user-generated
-                state at risk and stay on the unmount-on-switch pattern.
-
-                Hide path: `display: none` via .chatSurfaceHidden — that
-                alone removes the subtree from layout, the a11y tree, and
-                tab order. Do NOT switch to visibility/opacity hiding
-                without auditing chat input + send button focus order
-                (would create a hidden-but-focusable trap).
-
-                Keyed on the run the page shows (its key, or which run
-                loaded from a file or from history it is): a new run, the
-                same scenario with the same people included, mounts a fresh
-                panel, so no thread and no history from the last run shows
-                or goes to /chat. A reconnect replays the same key and keeps
-                the threads. */}
-            <section
-              role="tabpanel"
-              id="tabpanel-chat"
-              aria-labelledby="tab-chat"
-              tabIndex={-1}
-              className={activeTab === 'chat' ? styles.chatSurfaceVisible : styles.chatSurfaceHidden}
-            >
-              {replaySessionId
-                ? <p>开始自己的运行后，即可与其中的角色聊天。</p>
-                : <ChatPanel key={shownRun} state={gameState} onChatUsage={handleChatUsage} />}
-            </section>
-
-            {/* LOG moved into SETTINGS as a sub-tab; EventLogPanel is now
-                rendered inside SettingsPanel when its sub-tab is 'log'. */}
-
-            {/* About tab redirects to the landing page */}
-          </main>
-          {/* The Run tab ends in its own foot (first-screen/PageFoot). */}
-          {activeTab !== 'quickstart' && <Footer
-            cost={{
-              totalTokens: (gameState.cost?.totalTokens ?? 0) + chatUsage.totalTokens,
-              totalCostUSD: Math.round(((gameState.cost?.totalCostUSD ?? 0) + chatUsage.costUSD) * 10000) / 10000,
-              llmCalls: (gameState.cost?.llmCalls ?? 0) + chatUsage.calls,
+              {/* About tab redirects to the landing page */}
+            </main>
+            <PageFoot />
+          </div>
+          {runExists && <RunStatusBar
+            progress={{
+              gameState: showsDigitalTwin ? interventionState : gameState,
+              hideTrack: pairWatch && activeTab === 'sim',
+              // The twin's progress counts the twin's own fallbacks.
+              validationFallbacks: showsDigitalTwin && sse.ownRun ? sse.ownRun.validationFallbacks : sse.validationFallbacks,
             }}
+            cost={showStatusCost ? {
+              totalTokens: (shownRunCost?.totalTokens ?? 0) + chatUsage.totalTokens,
+              totalCostUSD: Math.round(((shownRunCost?.totalCostUSD ?? 0) + chatUsage.costUSD) * 10000) / 10000,
+              llmCalls: (shownRunCost?.llmCalls ?? 0) + chatUsage.calls,
+            } : undefined}
             costBreakdown={{
-              simUSD: gameState.cost?.totalCostUSD ?? 0,
-              simCalls: gameState.cost?.llmCalls ?? 0,
+              simUSD: shownRunCost?.totalCostUSD ?? 0,
+              simCalls: shownRunCost?.llmCalls ?? 0,
               chatUSD: chatUsage.costUSD,
               chatCalls: chatUsage.calls,
             }}
             simStatus={{
-              isRunning: gameState.isRunning,
-              isComplete: sse.isComplete,
-              isAborted: sse.isAborted,
+              isRunning: showsDigitalTwin ? interventionRunning !== null : gameState.isRunning || launching,
+              isComplete: showsDigitalTwin ? interventionArtifact !== null : sse.isComplete,
+              isAborted: showsDigitalTwin ? twinStopped : sse.isAborted,
               connectionStatus: sse.status,
               abortReason: sse.abortReason,
               providerError: sse.providerError,
@@ -1405,19 +1566,11 @@ function AppContent() {
             />
           )}
           <DropZoneOverlay active={dropZone.isDragging} />
-          {tourActive && (
-            <GuidedTour
-              activeTab={activeTab}
-              chatEnabled={scenario.policies.characterChat}
-              onTabChange={setActiveTab}
-              onClose={handleTourEnd}
-              onRun={handleRun}
-            />
-          )}
           <ShortcutsOverlay />
           <HowItWorksCard open={howItWorksOpen} onClose={closeHowItWorks} anchor={howItWorksKeyRef} />
         </div>
         </ForgeViewProvider>
+        </RunExportProvenanceContext.Provider>
         </ToolRegistryContext.Provider>
        </CitationRegistryContext.Provider>
       </ScenarioLoadContext.Provider>
@@ -1465,7 +1618,9 @@ export function App() {
       <ThemeProvider>
         <ToastProvider>
           <RunTurnsProvider>
-            <AppContent />
+            <ServerFactsProvider>
+              <AiWrittenPage><AppContent /></AiWrittenPage>
+            </ServerFactsProvider>
           </RunTurnsProvider>
         </ToastProvider>
       </ThemeProvider>

@@ -1,3 +1,4 @@
+import { AiWritten } from '../shared/AiWritten';
 import * as React from 'react';
 import type { CSSProperties } from 'react';
 import styles from './HeroScoreboard.module.scss';
@@ -138,8 +139,8 @@ export function HeroScoreboard(props: HeroScoreboardProps) {
     <section aria-label="运行总结" className={styles.section}>
       <div className={styles.header}>
         <div className={styles.kicker}>运行总结</div>
-        {winnerName && <div className={styles.winner}>{winnerName}  获胜</div>}
-        {headline && <div className={styles.headline}>{headline}</div>}
+        {winnerName && <div className={styles.winner}>{winnerName} 获胜</div>}
+        {headline && <AiWritten as="div" className={styles.headline} authored>{headline}</AiWritten>}
         {keyDivergence && <div className={styles.divergence}>{keyDivergence}</div>}
       </div>
 

@@ -98,7 +98,14 @@ export async function startServer(options: RunServerOptions = {}): Promise<RunSe
   const appDir = options.appDir ?? mkdtempSync(join(tmpdir(), 'paracosm-run-per-visitor-'));
   const launches: Launch[] = [];
   const forkLaunches: Launch[] = [];
-  const env = { ...process.env, APP_DIR: appDir, PARACOSM_HOSTED_DEMO: '', ...options.env };
+  // Keep run files and retention sweeps inside this fixture by default.
+  const env = {
+    ...process.env,
+    APP_DIR: appDir,
+    PARACOSM_HOSTED_DEMO: '',
+    PARACOSM_OUTPUT_DIR: join(appDir, 'runs'),
+    ...options.env,
+  };
   const ownedSessionStore = options.extra?.sessionStore == null
     ? openSessionStore(join(env.APP_DIR, 'data', 'sessions.db'), undefined, { ownerRings: resolveServerMode(env) === 'hosted_demo' })
     : undefined;

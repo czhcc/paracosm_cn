@@ -148,7 +148,7 @@ describe('Submarine scenario compilation', () => {
     });
 
     assert.equal(scenario.id, 'deep-ocean-station');
-    assert.equal(scenario.labels.name, 'Deep Ocean Station');
+    assert.equal(scenario.labels.name, '深海研究站');
     assert.equal(scenario.labels.populationNoun, 'crew members');
     assert.equal(scenario.labels.settlementNoun, 'station');
     assert.equal(scenario.departments.length, 5);

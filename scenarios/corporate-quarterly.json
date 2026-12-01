@@ -4,6 +4,8 @@
   "version": "1.0.0",
   "engineArchetype": "closed_turn_based_settlement",
   "labels": {
+    "summary": "两位高管决定何时招聘、削减开支和推出产品。",
+    "fictionNote": "虚构场景，仅供仿真参考，不构成财务建议。",
     "name": "Q-Scope 公司",
     "shortName": "corp",
     "populationNoun": "employees",

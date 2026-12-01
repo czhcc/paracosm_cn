@@ -9,13 +9,13 @@ import { InterventionDemoCard } from '../digital-twin/InterventionDemoCard';
 import { CompareModal } from '../compare/CompareModal.js';
 import { ReplayLastRunCTA } from './ReplayLastRunCTA';
 import { RunFirstScreen } from './first-screen/RunFirstScreen';
-import { PageFoot } from './first-screen/PageFoot';
-import type { LoadedRunOptions } from './first-screen/effectiveLaunch';
+import type { RunEntry } from './first-screen/StartBand';
+import { presetLeadersForLaunch, type LoadedRunOptions } from './first-screen/effectiveLaunch';
 import { QuickstartProgress, type Stage, type ActorProgress } from './QuickstartProgress';
 import { QuickstartResults } from './QuickstartResults';
 import type { ActorConfig, ScenarioPackage } from '../../../../engine/types.js';
 import type { RunArtifact } from '../../../../engine/schema/index.js';
-import type { LeaderPreset } from '../../../../engine/presets/index.js';
+import { normalizeCredential } from '../../../../engine/provider/credentials.js';
 import type { SimEvent } from '../../hooks/useSSE';
 import { useScenarioContext } from '../../App';
 import { keepActiveRunActors, readTabKeyOverrides, readLastLaunchConfig, writeActiveRunActors } from '../../hooks/useLastLaunchConfig';
@@ -23,7 +23,7 @@ import { useToast } from '../shared/Toast';
 import { resolveSetupRedirectHref } from '../../tab-routing';
 import { markRunLaunchHandoff } from '../../scenario-sync';
 import { compileScenarioWithPolling } from './compile-poll';
-import { sessionProviderKeys } from '../settings/sessionProviderKeys';
+import { sessionProviderKeys, visitorKeyTransportError } from '../settings/sessionProviderKeys';
 import { atLimitAfter, atLimitReset } from './first-screen/words';
 import styles from './QuickstartView.module.scss';
 
@@ -53,9 +53,11 @@ interface SseResultItem {
 }
 
 export interface QuickstartViewProps {
+  entry: RunEntry | null;
   sse: {
     events: SimEvent[];
     results: SseResultItem[];
+    verdict?: Record<string, unknown> | null;
     isComplete: boolean;
     isAborted: boolean;
     errors: string[];
@@ -87,10 +89,8 @@ export interface QuickstartViewProps {
     subject: { id: string; name: string; profile?: Record<string, unknown> };
     intervention: { id: string; name: string; description: string; duration?: { value: number; unit: string } };
   }) => void | Promise<void>;
-  /** Fired when the digital-twin run fails. App.tsx ends the progress view
-   *  the page is on by then, in the SIM tab, and says why there. It answers
-   *  false for a run the page has left since, whose failure says nothing on
-   *  this tab either. */
+  /** Returns the visitor to the Run tab after a digital-twin failure.
+   *  Returns false if the visitor has already left that run. */
   onInterventionError?: (message: string, runKey: string) => boolean | void;
 }
 
@@ -99,11 +99,11 @@ type Phase =
   | { kind: 'progress'; stage: Stage; scenario?: ScenarioPackage; actors?: ActorConfig[] }
   | { kind: 'results'; scenario: ScenarioPackage; actors: ActorConfig[]; artifacts: RunArtifact[] };
 
-function handOffLaunch(redirect: string, runKey: unknown): void {
+function handOffLaunch(redirect: string, runKey: unknown, body: Record<string, unknown>): void {
   // The receiving page uses the pending flag for the launch spinner and
   // the run key to show that run's verdict and notices when it finishes.
   try { window.localStorage.setItem('paracosm:launchPending', '1'); } catch { /* private mode */ }
-  markRunLaunchHandoff(runKey);
+  markRunLaunchHandoff(runKey, Boolean(normalizeCredential(body.apiKey) || normalizeCredential(body.anthropicKey)));
   window.location.href = resolveSetupRedirectHref(window.location.href, redirect);
 }
 
@@ -124,8 +124,8 @@ function mapLaunchErrorToMessage(raw: string): string {
   if (/HTTP 429|rate.?limit/i.test(raw)) {
     return `${atLimitReset()} ${atLimitAfter(false)}`;
   }
-  if (/HTTP 401|HTTP 403|unauthor/i.test(raw)) {
-    return "模型服务商认证失败，请在设置中检查 API 密钥。";
+  if (/HTTP 401|HTTP 403|unauthor|key_refused/i.test(raw)) {
+    return 'Auth error talking to the LLM provider. Check your API key in Settings.';
   }
   if (/Two actors required|at least 2 actors/i.test(raw)) {
     return "此场景至少需要 2 位决策者，请先调整滑块。";
@@ -143,7 +143,7 @@ function mapLaunchErrorToMessage(raw: string): string {
   return raw;
 }
 
-export function QuickstartView({ sse, sessionId, onRunStarted, showsDigitalTwin = false, onInterventionResult, onInterventionStart, onInterventionError }: QuickstartViewProps) {
+export function QuickstartView({ entry, sse, sessionId, onRunStarted, showsDigitalTwin = false, onInterventionResult, onInterventionStart, onInterventionError }: QuickstartViewProps) {
   const scenario = useScenarioContext();
   const { toast } = useToast();
   const [phase, setPhase] = useState<Phase>({ kind: 'input' });
@@ -167,7 +167,7 @@ export function QuickstartView({ sse, sessionId, onRunStarted, showsDigitalTwin 
    * differs (~0s vs ~30s).
    *
    * The first screen's Start passes `opts`: the body it worked out, and
-   * two callbacks. With them the first screen stays in view until the page
+   * callbacks. With them the first screen stays in view until the page
    * moves to the run: no progress panel, no toast and no banner. Each stage
    * (writing the leaders, starting) and each failed request (its status and
    * parsed answer, or no answer at all) goes to the callbacks, and the first
@@ -181,6 +181,44 @@ export function QuickstartView({ sse, sessionId, onRunStarted, showsDigitalTwin 
    */
   const handleLoadedScenarioRun = useCallback(async (actorCount: number, opts?: LoadedRunOptions) => {
     setErrorBanner(null);
+    // Inherit the user's Settings-tab choices (API keys, provider,
+    // model picks, economics profile) so the CTA respects what the
+    // user configured and bypasses the hosted-demo rate limit when
+    // their own keys are available. Mirrors how RerunPanel composes
+    // the next-run body — the same /setup endpoint reads the same
+    // field names (apiKey, anthropicKey, provider, models, economics).
+    const readSettings = () => {
+      const overrides = typeof window !== 'undefined' ? readTabKeyOverrides() : {};
+      const lastLaunch = typeof window !== 'undefined' ? readLastLaunchConfig(window.localStorage) : null;
+      // The provider keys as the server reads them: also sent to actor
+      // generation, so the leaders are written on the visitor's key too.
+      const keys = sessionProviderKeys(overrides);
+      const spread: Record<string, unknown> = { ...keys };
+      if (overrides.serper) spread.serperKey = overrides.serper;
+      if (overrides.firecrawl) spread.firecrawlKey = overrides.firecrawl;
+      if (overrides.tavily) spread.tavilyKey = overrides.tavily;
+      if (overrides.cohere) spread.cohereKey = overrides.cohere;
+      if (lastLaunch?.provider) spread.provider = lastLaunch.provider;
+      if (lastLaunch?.models && typeof lastLaunch.models === 'object') {
+        spread.models = lastLaunch.models;
+      }
+      if (lastLaunch?.economics && typeof lastLaunch.economics === 'object') {
+        spread.economics = lastLaunch.economics;
+      }
+      return { providerKeys: keys, settingsSpread: spread };
+    };
+    const refuseTransport = (error: string) => {
+      if (opts) opts.onFailure?.({ visitorKeyTransport: true });
+      else setErrorBanner(error);
+    };
+
+    // Asked before anything is reset, so a refused Start leaves the page's run as it was.
+    const transportError = visitorKeyTransportError({ ...opts?.body, ...readSettings().settingsSpread });
+    if (transportError) {
+      refuseTransport(transportError);
+      return;
+    }
+
     const keepsTwin = Boolean(opts) && showsDigitalTwin;
     if (!keepsTwin) {
       onRunStarted?.();
@@ -192,32 +230,16 @@ export function QuickstartView({ sse, sessionId, onRunStarted, showsDigitalTwin 
       // land after the /setup that follows and stop the new run.
       await sse.reset();
     }
-
-    // Inherit the user's Settings-tab choices (API keys, provider,
-    // model picks, economics profile) so the CTA respects what the
-    // user configured and bypasses the hosted-demo rate limit when
-    // their own keys are available. Mirrors how RerunPanel composes
-    // the next-run body — the same /setup endpoint reads the same
-    // field names (apiKey, anthropicKey, provider, models, economics).
-    const overrides = typeof window !== 'undefined' ? readTabKeyOverrides() : {};
-    const lastLaunch = typeof window !== 'undefined' ? readLastLaunchConfig(window.localStorage) : null;
-    // The provider keys as the server reads them: also sent to actor
-    // generation, so the leaders are written on the visitor's key too.
-    const providerKeys = sessionProviderKeys(overrides);
-    const settingsSpread: Record<string, unknown> = { ...providerKeys };
-    if (overrides.serper) settingsSpread.serperKey = overrides.serper;
-    if (overrides.firecrawl) settingsSpread.firecrawlKey = overrides.firecrawl;
-    if (overrides.tavily) settingsSpread.tavilyKey = overrides.tavily;
-    if (overrides.cohere) settingsSpread.cohereKey = overrides.cohere;
-    if (lastLaunch?.provider) settingsSpread.provider = lastLaunch.provider;
-    if (lastLaunch?.models && typeof lastLaunch.models === 'object') {
-      settingsSpread.models = lastLaunch.models;
-    }
-    if (lastLaunch?.economics && typeof lastLaunch.economics === 'object') {
-      settingsSpread.economics = lastLaunch.economics;
+    // Read again after the awaited reset: a key forgotten while /clear was
+    // out is not sent.
+    const { providerKeys, settingsSpread } = readSettings();
+    const lateTransportError = visitorKeyTransportError({ ...opts?.body, ...settingsSpread });
+    if (lateTransportError) {
+      refuseTransport(lateTransportError);
+      return;
     }
 
-    const presetActors = scenario.presets[0]?.leaders ?? scenario.presets[0]?.actors ?? [];
+    const presetActors = presetLeadersForLaunch(scenario, actorCount);
     const presetCount = presetActors.length;
 
     // Fast path: scenario has enough presets to fill the requested
@@ -225,17 +247,7 @@ export function QuickstartView({ sse, sessionId, onRunStarted, showsDigitalTwin 
     // /setup with the preset's leader configs.
     if (presetCount >= actorCount) {
       if (!opts) setPhase({ kind: 'progress', stage: 'running' });
-      const actors: ActorConfig[] = presetActors.slice(0, actorCount).map(p => ({
-        name: p.name,
-        archetype: p.archetype,
-        // The scenario-payload preset's hexaco is a generic
-        // `Record<string, number>`; the engine's HexacoProfile expects
-        // named axes (openness/conscientiousness/etc.). Cast through
-        // unknown — the runtime values are produced by the same
-        // engine that consumes them, so the keys match by contract.
-        hexaco: p.hexaco as unknown as ActorConfig['hexaco'],
-        instructions: p.instructions,
-      } as ActorConfig));
+      const actors = presetActors;
       if (!keepsTwin) await sse.reset();
       // Persist the actors we're about to launch so the SIM header
       // carries names through the SSE connect-and-replay window. Compiled
@@ -251,17 +263,18 @@ export function QuickstartView({ sse, sessionId, onRunStarted, showsDigitalTwin 
       }
       opts?.onStage?.('starting');
       try {
+        const setupBody = opts?.body ? { ...opts.body, actors } : {
+          ...settingsSpread,
+          actors,
+          turns: scenario.setup.defaultTurns,
+          seed: scenario.setup.defaultSeed ?? 42,
+          captureSnapshots: true,
+          quickstart: { scenarioId: scenario.id },
+        };
         const setupRes = await fetch('/setup', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(opts?.body ? { ...opts.body, actors } : {
-            ...settingsSpread,
-            actors,
-            turns: scenario.setup.defaultTurns,
-            seed: scenario.setup.defaultSeed ?? 42,
-            captureSnapshots: true,
-            quickstart: { scenarioId: scenario.id },
-          }),
+          body: JSON.stringify(setupBody),
         });
         if (!setupRes.ok) {
           const body = await setupRes.json().catch(() => ({} as { error?: string }));
@@ -280,7 +293,8 @@ export function QuickstartView({ sse, sessionId, onRunStarted, showsDigitalTwin 
         // making the click look silently broken.
         const setupData = (await setupRes.json().catch(() => ({}))) as { redirect?: string; runKey?: string };
         if (setupData.redirect) {
-          handOffLaunch(setupData.redirect, setupData.runKey);
+          opts?.onAccepted?.();
+          handOffLaunch(setupData.redirect, setupData.runKey, setupBody);
           return;
         }
         // An answer that opens no run is a run that did not start.
@@ -326,11 +340,6 @@ export function QuickstartView({ sse, sessionId, onRunStarted, showsDigitalTwin 
       }
       const actorsData = (await actorsRes.json().catch(() => null)) as { actors?: ActorConfig[] } | null;
       const actors = actorsData?.actors;
-      // Empty array is the only failure mode here. Single-actor runs
-      // are valid (the CTA slider allows actorCount=1); /setup itself
-      // enforces the >=2 rule for non-fork setups, so let it surface
-      // that error if the user picked an invalid count rather than
-      // pre-filtering valid 1-actor responses out at this layer.
       if (!actors || actors.length === 0) {
         if (opts) {
           opts.onFailure?.({ status: actorsRes.status, request: 'leaders' });
@@ -346,17 +355,18 @@ export function QuickstartView({ sse, sessionId, onRunStarted, showsDigitalTwin 
         writeActiveRunActors(window.localStorage, actors, scenario.id);
       }
       opts?.onStage?.('starting');
+      const setupBody = opts?.body ? { ...opts.body, actors } : {
+        ...settingsSpread,
+        actors,
+        turns: scenario.setup.defaultTurns,
+        seed: scenario.setup.defaultSeed ?? 42,
+        captureSnapshots: true,
+        quickstart: { scenarioId: scenario.id },
+      };
       const setupRes = await fetch('/setup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(opts?.body ? { ...opts.body, actors } : {
-          ...settingsSpread,
-          actors,
-          turns: scenario.setup.defaultTurns,
-          seed: scenario.setup.defaultSeed ?? 42,
-          captureSnapshots: true,
-          quickstart: { scenarioId: scenario.id },
-        }),
+        body: JSON.stringify(setupBody),
       });
       if (!setupRes.ok) {
         const body = await setupRes.json().catch(() => ({} as { error?: string }));
@@ -369,7 +379,8 @@ export function QuickstartView({ sse, sessionId, onRunStarted, showsDigitalTwin 
       }
       const setupData = (await setupRes.json().catch(() => ({}))) as { redirect?: string; runKey?: string };
       if (setupData.redirect) {
-        handOffLaunch(setupData.redirect, setupData.runKey);
+        opts?.onAccepted?.();
+        handOffLaunch(setupData.redirect, setupData.runKey, setupBody);
         return;
       }
       restoreActors();
@@ -390,6 +401,8 @@ export function QuickstartView({ sse, sessionId, onRunStarted, showsDigitalTwin 
 
   const handleSeedReady = useCallback(async (payload: { seedText: string; sourceUrl?: string; domainHint?: string; actorCount?: number }) => {
     setErrorBanner(null);
+    const transportError = visitorKeyTransportError(sessionProviderKeys(readTabKeyOverrides()));
+    if (transportError) return transportError;
     onRunStarted?.();
     // Clear local SSE buffer immediately. Without this, the
     // QuickstartProgress panel's "Run N simulations" stage card renders
@@ -398,6 +411,11 @@ export function QuickstartView({ sse, sessionId, onRunStarted, showsDigitalTwin 
     // with the prior run's actors before this fix. Awaited, as every reset
     // before a launch is.
     await sse.reset();
+    // All three model calls in this flow use the same Settings keys, read
+    // after the awaited reset: a key forgotten while /clear was out is not sent.
+    const providerKeys = sessionProviderKeys(readTabKeyOverrides());
+    const lateTransportError = visitorKeyTransportError(providerKeys);
+    if (lateTransportError) return lateTransportError;
     setPhase({ kind: 'progress', stage: 'compile' });
     try {
       // compileScenarioWithPolling encapsulates the async-job dance:
@@ -410,8 +428,8 @@ export function QuickstartView({ sse, sessionId, onRunStarted, showsDigitalTwin 
       // The visitor's own provider keys from Settings go to every step that
       // calls a model (the draft and its compile, the actors, the run), so
       // each runs on the visitor's key when they saved one.
-      const providerKeys = typeof window !== 'undefined' ? sessionProviderKeys(readTabKeyOverrides()) : {};
-      const { scenario, scenarioId } = await compileScenarioWithPolling({ ...payload, ...providerKeys });
+      const requestedCount = Math.max(2, Math.min(300, payload.actorCount ?? 2));
+      const { scenario, scenarioId } = await compileScenarioWithPolling({ ...payload, actorCount: requestedCount, ...providerKeys });
       setPhase({ kind: 'progress', stage: 'research', scenario });
       // Real grounding pass: hits Serper for 3 derived queries, attaches
       // citations to the scenario's metadata server-side. Returns
@@ -434,13 +452,6 @@ export function QuickstartView({ sse, sessionId, onRunStarted, showsDigitalTwin 
       }
       setPhase({ kind: 'progress', stage: 'actors', scenario });
 
-      // Honor the actor-count from the seed input; fall back to 2
-      // because the dashboard's primary surface is the 2-actor side-by-
-      // side comparison. The N-actor TurnGrid scales up cleanly via
-      // horizontal scroll, so 3+ runs are first-class — the slider
-      // default is just a sensible starting point. Server-side
-      // GenerateActorsSchema clamps 1-300 (the cohort batch cap).
-      const requestedCount = Math.max(1, Math.min(300, payload.actorCount ?? 2));
       const actorsRes = await fetch('/api/quickstart/generate-actors', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -461,17 +472,18 @@ export function QuickstartView({ sse, sessionId, onRunStarted, showsDigitalTwin 
       if (typeof window !== 'undefined') {
         writeActiveRunActors(window.localStorage, actors, scenarioId);
       }
+      const setupBody = {
+        ...providerKeys,
+        actors,
+        turns: scenario.setup.defaultTurns,
+        seed: scenario.setup.defaultSeed ?? 42,
+        captureSnapshots: true,
+        quickstart: { scenarioId },
+      };
       const setupRes = await fetch('/setup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...providerKeys,
-          actors,
-          turns: scenario.setup.defaultTurns,
-          seed: scenario.setup.defaultSeed ?? 42,
-          captureSnapshots: true,
-          quickstart: { scenarioId },
-        }),
+        body: JSON.stringify(setupBody),
       });
       if (!setupRes.ok) {
         const body = await setupRes.json().catch(() => ({} as { error?: string }));
@@ -485,7 +497,7 @@ export function QuickstartView({ sse, sessionId, onRunStarted, showsDigitalTwin 
       // entry points must behave the same way.
       const setupData = (await setupRes.json().catch(() => ({}))) as { redirect?: string; runKey?: string };
       if (setupData.redirect) {
-        handOffLaunch(setupData.redirect, setupData.runKey);
+        handOffLaunch(setupData.redirect, setupData.runKey, setupBody);
         return;
       }
     } catch (err) {
@@ -567,18 +579,10 @@ export function QuickstartView({ sse, sessionId, onRunStarted, showsDigitalTwin 
         })
       : undefined;
 
-  const handleSwap = useCallback((actorIndex: number, preset: LeaderPreset) => {
-    // MVP: swap points users at the Branches Fork flow for now.
-    // v1.1 will wire this to a single-actor /setup POST that reruns
-    // just that card in place.
-    void actorIndex; void preset;
-    setErrorBanner("替换决策者重新运行尚未开放，请在分支页创建分支，以预设决策者继续此运行。");
-  }, []);
-
   return (
     <div className={styles.view}>
       {phase.kind === 'input' && (
-        <RunFirstScreen onStart={handleLoadedScenarioRun} onSeedReady={handleSeedReady}>
+        <RunFirstScreen entry={entry} onStart={handleLoadedScenarioRun} onSeedReady={handleSeedReady}>
           {errorBanner && <p className={styles.errorBanner} role="alert">{errorBanner}</p>}
           <ReplayLastRunCTA />
           {/* Digital-twin demo lives BELOW the seed input as a
@@ -592,11 +596,7 @@ export function QuickstartView({ sse, sessionId, onRunStarted, showsDigitalTwin 
             <InterventionDemoCard
               onResult={onInterventionResult}
               onRunStart={onInterventionStart}
-              onError={(msg, runKey) => {
-                // The failure of a twin run the page has left says nothing.
-                if (onInterventionError?.(msg, runKey) === false) return;
-                setErrorBanner(msg);
-              }}
+              onError={onInterventionError}
             />
           )}
         </RunFirstScreen>
@@ -630,8 +630,9 @@ export function QuickstartView({ sse, sessionId, onRunStarted, showsDigitalTwin 
           <QuickstartResults
             actors={phase.actors}
             artifacts={phase.artifacts}
+            verdict={sse.results.some(result => result.artifact?.metadata.runId === phase.artifacts[0]?.metadata.runId)
+              ? sse.verdict : null}
             sessionId={sessionId}
-            onSwap={handleSwap}
           />
           {bundleId && compareOpen && (
             <CompareModal
@@ -644,7 +645,6 @@ export function QuickstartView({ sse, sessionId, onRunStarted, showsDigitalTwin 
       )}
       {/* The first screen ends in its own foot; while a run starts or shows
           its results, the same foot ends the tab. */}
-      {phase.kind !== 'input' && <PageFoot />}
     </div>
   );
 }

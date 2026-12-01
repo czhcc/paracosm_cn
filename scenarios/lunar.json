@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "engineArchetype": "closed_turn_based_settlement",
   "labels": {
+    "summary": "一支队伍驻扎在月球南极，两位指挥官决定以多大力度推进任务。",
     "name": "月球前哨站",
     "shortName": "lunar",
     "populationNoun": "crew members",

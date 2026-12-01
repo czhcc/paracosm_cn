@@ -11,10 +11,10 @@
 export const NBSP = '\u00a0';
 
 /** The page's title, as the browser's tab shows it. */
-export const PAGE_TITLE = '观看 AI 决策者运行同一场景 | Paracosm';
+export const PAGE_TITLE = '并排比较不同决策者运行同一场景 | Paracosm';
 
-/** The page's description, in the same words as its title. */
-export const PAGE_DESCRIPTION = '阅读每位 AI 决策者的指令和完整提示词，并排比较，再观看 2 至 300 位决策者逐回合运行同一场景。';
+/** The page's description for search and sharing. */
+export const PAGE_DESCRIPTION = '从相同的初始状态运行同一场景 2 至 300 次，逐回合比较分歧。AI 事件导演根据每次运行的发展编写突发事件。各次运行仅更换决策者，双人对照开始前可查看两位决策者的个性评分和指令。';
 
 /** The short capital mark over the scenario's name. */
 export const SCENARIO_MARK = '场景';
@@ -28,22 +28,20 @@ export function countOf(n: number, one: string, many: string): string {
 }
 
 /**
- * The three sentences under the scenario's name: what the AI leaders do,
- * what Start does and what ends the run, written for the run's size. A pair
- * ends in a verdict; 3 to 300 leaders end in a report that ranks them. While
- * no free run is left and Start is replaced, the middle sentence, which
- * names Start, is left out. The last two words stay on one line, so the
- * paragraph never ends on a single word.
+ * The sentences under the scenario's name describe the shared start, the
+ * event director and what differs between runs. A pair ends in a verdict.
+ * A cohort ends in a report that ranks its leaders. The sentence about
+ * Start appears when Start is available. The last two words stay together.
  */
 export function scenarioSentences(o: { n: number; turns: number; place?: string; atLimit: boolean }): string {
   const place = o.place?.trim() || FALLBACK_PLACE;
-  const leaders = o.n <= 2 ? '两位 AI 决策者' : `${o.n}${NBSP}位 AI 决策者`;
-  const first = `${leaders}各自遵循自己的指令，在${place}中运行${countOf(o.turns, '回合', '回合')}。`;
-  const press = '点击开始，观看他们如何决策。';
+  const runs = o.n <= 2 ? '两次运行' : `${o.n}${NBSP}次运行`;
+  const comparison = `${place}的${runs}从相同状态开始，持续 ${countOf(o.turns, '回合', '回合')}。AI 事件导演根据每次运行的发展编写突发事件。各次运行只改变决策者的个性和指令。`;
+  const press = '点击“开始”观看他们如何决策。';
   const end = o.n <= 2
     ? '结束时将公布胜负及理由。'
     : '结束时将按士气、人口和死亡人数给出排名。';
-  return o.atLimit ? `${first} ${end}` : `${first} ${press} ${end}`;
+  return o.atLimit ? `${comparison} ${end}` : `${comparison} ${press} ${end}`;
 }
 
 /** Said beside the broken-link mark while the page asks for the scenario again. */
@@ -258,6 +256,10 @@ export const RUN_END = { verdict: '结论', report: '报告' } as const;
 /** The notice's first sentence before a run on the host's keys. */
 export const NOTICE_FREE = '本次运行免费，费用由演示站承担。';
 
+/** The host's provider and models, when the server identifies the full policy. */
+export const hostRunPolicy = (provider: string, models: string, turns: number): string =>
+  `It runs on ${provider} (${models}) for ${countOf(turns, 'turn', 'turns')}.`;
+
 /** The first sentence of the note that says what the leaders are. */
 export const AI_AGENTS = '决策者是 AI 智能体。';
 
@@ -330,6 +332,14 @@ export function teamRunSpoken(o: { scenario?: string; turns?: number }): string 
   return about ? `${WATCH_TEAM_RUN}: ${about}` : WATCH_TEAM_RUN;
 }
 
+/** Said on Watch when the provider refused the key the visitor's run went out on. */
+export const VISITOR_KEY_REFUSED = 'Your API key was refused by its provider.';
+/** The refused-key alert's link, to the Settings field of the provider that refused the key. */
+export const CHECK_KEY_IN_SETTINGS = 'Check it in Settings';
+/** Said in Settings once a provider key is saved in this tab. */
+export const KEY_SAVED_IN_TAB = '密钥已保存到此标签页。';
+/** The link from Settings back to the Run tab, beside the saved-key line. */
+export const BACK_TO_RUN = '返回运行';
 /** The link under the key at the limit, to Settings' API key field. */
 export const ADD_KEY_IN_SETTINGS = '在设置中添加 API 密钥';
 
@@ -444,6 +454,20 @@ export const CHOOSE_WHEN_ONLINE = '当前处于离线状态。恢复网络后请
 /** A row's figures: the departments a run of it uses. */
 export const departmentsLine = (n: number): string => countOf(n, '个部门', '个部门');
 
+/** A catalog row's turns and departments, omitting figures the server has not supplied. */
+export function catalogFigures(turns?: number, departments?: number, separator = ' · '): string {
+  return [
+    ...(turns === undefined ? [] : [countOf(turns, 'turn', 'turns')]),
+    ...(departments === undefined ? [] : [departmentsLine(departments)]),
+  ].join(separator);
+}
+
+const scenarioLeaderNames = new Intl.ListFormat('en', { type: 'conjunction' });
+
+/** The authored leaders listed in the catalog. */
+export const catalogLeaders = (names: string[]): string =>
+  `决策者：${names.length ? scenarioLeaderNames.format(names) : '运行开始时由 Paracosm 生成'}`;
+
 /** The key on a row of Yours that opens its details, where a compiled scenario is renamed or deleted. */
 export const VIEW_DETAIL = '查看详情';
 export const viewDetailSpoken = (name: string): string => `查看“${name}”详情`;
@@ -469,23 +493,46 @@ export const CLEAR_DRAFT = '清除草稿';
 /** Under the leaders' heading row. */
 export const NOTE_FICTIONAL = '决策者均为虚构角色。';
 
-/** Above Start's notice, as two lines. */
-export const NOTE_AI = '决策者是 AI 智能体，其发言由语言模型生成，可能有误。';
-export const NOTE_ADULTS = '未满 18 岁须经父母或监护人同意。此服务不适用于 13 岁以下儿童。';
+/** Above Start's notice. */
+export const NOTE_AI = '决策者是 AI 智能体。其发言由语言模型生成，可能有误。';
 
-/** The foot's navigation, for a screen reader. */
-export const SITE_LINKS = '站点链接';
+/** The written leader's prompt key. */
+export const SEE_FULL_PROMPT = '查看完整提示词';
 
-/** The key that holds Docs, GitHub and npm when the foot's links do not fit one row. */
-export const MORE_LINKS = '更多链接';
-
-/** The foot's links. */
-export const FOOT_LINKS = [
-  { label: '文档', href: '/docs' },
-  { label: 'GitHub', href: 'https://github.com/framerslab/paracosm' },
-  { label: 'npm', href: 'https://www.npmjs.com/package/paracosm' },
-  { label: '隐私', href: '/#privacy' },
-] as const;
-
-/** The foot's licence line. */
-export const LICENCE_LINE = 'Paracosm · Apache-2.0 · Frame.dev';
+/** Copy for the read-only commander input dialog. */
+export const FULL_PROMPT = {
+  title: (name: string) => `${name}的完整提示词`,
+  opening: '正在打开…',
+  close: '关闭',
+  lead: "这里分三部分展示决策者收到的内容。前两部分是发送给模型的原文，第三部分是单回合示例。Paracosm 无法获取模型内部的推理过程。",
+  sections: '提示词组成',
+  system: '1. 系统提示词',
+  systemNote: "模型首先读取的固定指令包含决策者的指令，以及根据六项特质评分撰写的个性描述。以 ## 开头的行是标题。",
+  systemNoteOther: "模型首先读取的固定指令包含决策者的指令和个性描述。以 ## 开头的行是标题。",
+  openingMessage: '2. 开场消息',
+  openingNote: '在第 1 回合前发送一次，说明决策者负责的对象，并用决策风格描述其个性。',
+  sample: '3. 单回合示例',
+  sampleNote: "每回合会收到事件、部门报告、当前状态、可选行动和决策规则。其他 AI 智能体在运行期间编写事件和报告，示例标出了它们的位置。",
+  hexaco: 'HEXACO 含六项人格特质：开放性、尽责性、外向性、宜人性、情绪性及诚实谦逊，各项得分为 0 至 1。',
+  scoreLabel: (name: string, scores: string) => `${name}的六项评分：${scores}`,
+  speaks: (name: string, names: string) => `${name}：${names}。`,
+  middle: (name: string) => `${name}的各项得分均接近中间值，因此第 1 部分省略个性描述。`,
+  scoreRule: "每项明显偏离中间值的得分，都会在第 1 部分的个性描述中增加一行。",
+  twice: '此处与开场消息都会描述决策者的个性。两处采用不同阈值，因此接近中间值的得分可能只在一处出现。',
+  barNote: "阈值是决策者根据规则选择冒险方案所需的概率，由其个性决定。此处显示运行开始时的阈值。",
+  bar: (value: number) => `${value}%`,
+  freeModel: '免费运行使用的模型：',
+  ownModel: '使用自己的 API 密钥时，将使用“设置”中选定的模型。',
+  serverModel: '此服务器使用“设置”中选定的模型。',
+  notInRun: '当前规模的运行会生成新决策者。此处显示这位决策者参与其他运行时将收到的提示词。',
+  filled: '此决策者没有预设指令，Paracosm 根据其职位和性格生成了以下内容。',
+  loading: '正在加载提示词',
+  loaded: '提示词已加载',
+  failed: '未能加载提示词。',
+  changed: '场景已更新。重新加载后可查看决策者。',
+  offline: '当前处于离线状态。请联网后重试。',
+  limited: '当前连接请求过多。请一分钟后重试。',
+  retry: '重试',
+  trying: '正在重试…',
+  reload: '重新加载',
+} as const;

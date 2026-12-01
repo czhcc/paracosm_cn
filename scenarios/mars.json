@@ -4,6 +4,7 @@
   "version": "3.0.0",
   "engineArchetype": "closed_turn_based_settlement",
   "labels": {
+    "summary": "两位决策者决定火星定居点如何调配人员和物资。",
     "name": "火星创世纪",
     "shortName": "mars",
     "populationNoun": "colonists",

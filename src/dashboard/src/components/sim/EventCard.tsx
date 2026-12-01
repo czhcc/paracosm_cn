@@ -1,4 +1,5 @@
 import { displayLabel, departmentLabel, roleLabel } from '../../template-localization';
+import { AiWritten, isAiWritten, isAiWrittenPassage } from '../shared/AiWritten';
 import * as React from 'react';
 import type { CSSProperties } from 'react';
 import type { DecisionBarCheck, ProcessedEvent } from '../../hooks/useGameState';
@@ -23,6 +24,7 @@ interface EventCardProps {
   actorIndex: number;
   /** The actor's launch index, whose own registry a forged tool is read from. Defaults to `actorIndex`. */
   actorSlot?: number;
+  neutral?: boolean;
 }
 
 const moodColors: Record<string, string> = {
@@ -35,14 +37,14 @@ const moodBgColors: Record<string, string> = {
   defiant: '#e06530', hopeful: '#6aad48', resigned: '#a89878', neutral: '#a89878',
 };
 
-export function EventCard({ event, actorIndex, actorSlot }: EventCardProps) {
+export function EventCard({ event, actorIndex, actorSlot, neutral = false }: EventCardProps) {
   const scenario = useScenarioContext();
   // The INSPECT key of a forge_attempt or specialist_done tool card opens the
   // tool's trace, the one dialog the forge view's provider renders.
   const forgeView = useForgeView();
   // Each actor's tools are its own: a name another actor forged is that actor's tool.
   const slot = actorSlot ?? actorIndex;
-  const sideColor = getActorColorVar(actorIndex);
+  const sideColor = neutral ? 'var(--text-1)' : getActorColorVar(actorIndex);
   const sideStyle = { '--side-color': sideColor } as CSSProperties;
   const dd = event.data;
 
@@ -64,7 +66,7 @@ export function EventCard({ event, actorIndex, actorSlot }: EventCardProps) {
           className={[styles.eventStartRow, idx > 0 ? styles.notFirst : ''].filter(Boolean).join(' ')}
         >
           <span className={styles.eventNumber}>事件 {idx + 1}/{total}</span>
-          <span className={styles.eventStartTitle}>{title}</span>
+          <AiWritten className={styles.eventStartTitle} authored={isAiWritten(dd, "title")}>{title}</AiWritten>
           {category && <span className={styles.eventCategoryPill}>{displayLabel(category)}</span>}
         </div>
       );
@@ -152,7 +154,7 @@ export function EventCard({ event, actorIndex, actorSlot }: EventCardProps) {
                 {approved ? '✦ 已生成工具' : '↻ 工具生成重试'}
               </span>
               <span className={styles.forgeDept}>{displayLabel(dept)}</span>
-              <span className={styles.forgeDescription}>{description}</span>
+              <AiWritten className={styles.forgeDescription} authored={Boolean(dd.description)}>{description}</AiWritten>
               <span className={styles.forgeName}>{name}（{mode === 'sandbox' ? '沙箱' : mode}）</span>
               <span className={approved ? styles.forgeVerdictPass : styles.forgeVerdictFail}>
                 {approved ? `通过 ${confidence.toFixed(2)}` : '需重试'}
@@ -264,7 +266,7 @@ export function EventCard({ event, actorIndex, actorSlot }: EventCardProps) {
             </summary>
             <div className={styles.specBody}>
               {summary ? (
-                <div className={styles.specSummary}>{summary}</div>
+                <AiWritten as="div" className={styles.specSummary} authored={isAiWrittenPassage(dd, "summary", summary)}>{summary}</AiWritten>
               ) : (risks.length === 0 && recs.length === 0) && (citeCount > 0 || allTools.length > 0) ? (
                 <div className={styles.specSummaryEmpty}>
                   部门分析已完成，未返回文字摘要，但已记录
@@ -288,7 +290,7 @@ export function EventCard({ event, actorIndex, actorSlot }: EventCardProps) {
                       >
                         {String(r.severity || 'med').toUpperCase()}
                       </span>
-                      <span>{String(r.description || '')}</span>
+                      <AiWritten authored={isAiWrittenPassage(dd, "risks", r.description)}>{String(r.description || '')}</AiWritten>
                     </div>
                   ))}
                 </div>
@@ -298,7 +300,7 @@ export function EventCard({ event, actorIndex, actorSlot }: EventCardProps) {
                 <div className={styles.specRecs}>
                   <div className={styles.specRecsLabel}>建议</div>
                   {recs.slice(0, 3).map((rec, i) => (
-                    <div key={i} className={styles.specRecRow}>{rec}</div>
+                    <AiWritten as="div" key={i} className={styles.specRecRow} authored={isAiWrittenPassage(dd, "recommendedActions", rec)}>{rec}</AiWritten>
                   ))}
                 </div>
               )}
@@ -365,9 +367,9 @@ export function EventCard({ event, actorIndex, actorSlot }: EventCardProps) {
                         <span className={styles.toolSchemaBadge}>结构</span>
                       )}
                     </div>
-                    <span className={styles.toolDescription}>
+                    <AiWritten className={styles.toolDescription} authored={Boolean(t.description && t.firstForgedTurn != null)}>
                       {String(t.description || t.name || '')}
-                    </span>
+                    </AiWritten>
                     <span className={styles.toolNameLine}>
                       {t.name} {t.mode ? `(${t.mode})` : ''}
                     </span>
@@ -458,8 +460,8 @@ export function EventCard({ event, actorIndex, actorSlot }: EventCardProps) {
 
       const outcomeStyle = {
         '--side-color': sideColor,
-        '--outcome-bg': actorIndex === 0 ? 'rgba(232,180,74,.06)' : 'rgba(76,168,168,.06)',
-        '--outcome-border': actorIndex === 0 ? 'var(--amber-dim)' : 'var(--teal-dim)',
+        '--outcome-bg': neutral ? 'var(--bg-deep)' : actorIndex === 0 ? 'rgba(232,180,74,.06)' : 'rgba(76,168,168,.06)',
+        '--outcome-border': neutral ? 'var(--edge-control)' : actorIndex === 0 ? 'var(--amber-dim)' : 'var(--teal-dim)',
       } as CSSProperties;
 
       return (
@@ -472,10 +474,10 @@ export function EventCard({ event, actorIndex, actorSlot }: EventCardProps) {
                 {toolCount} 个工具 · {citeCount} 条引用
               </span>
             </span>
-            <Badge outcome={outcome} />
+            <Badge outcome={outcome} neutral={neutral} />
           </div>
           {/* Decision text */}
-          <div className={styles.outcomeText}>{decision}</div>
+          <AiWritten as="div" className={styles.outcomeText} authored={isAiWrittenPassage(dd, "decision", decision)}>{decision}</AiWritten>
           {/* The decision against the leader's bar, from the leader's result. */}
           {barCheck && (
             <div className={barCheck.departs ? `${styles.outcomeBar} ${styles.outcomeBarDeparts}` : styles.outcomeBar}>
@@ -506,10 +508,10 @@ export function EventCard({ event, actorIndex, actorSlot }: EventCardProps) {
               </summary>
               <div className={styles.outcomeReasoningBody}>
                 {reasoning && (
-                  <div className={styles.outcomeReasoningPre}>{reasoning}</div>
+                  <AiWritten as="div" className={styles.outcomeReasoningPre} authored={isAiWrittenPassage(dd, "reasoning", reasoning)}>{reasoning}</AiWritten>
                 )}
-                {decision && <div>{decision}</div>}
-                {rationale && <div className={styles.outcomeRationale}>{rationale}</div>}
+                {decision && <AiWritten as="div" authored={isAiWrittenPassage(dd, "decision", decision)}>{decision}</AiWritten>}
+                {rationale && <AiWritten as="div" className={styles.outcomeRationale} authored={isAiWrittenPassage(dd, "rationale", rationale)}>{rationale}</AiWritten>}
                 {policies.map((p, i) => <div key={i} className={styles.outcomePolicyLine}>&rarr; {p}</div>)}
               </div>
             </details>
@@ -587,8 +589,8 @@ export function EventCard({ event, actorIndex, actorSlot }: EventCardProps) {
                     <b className={styles.reactionTooltipName} style={sideStyle}>{r.name}</b>
                     <div className={styles.reactionTooltipMeta}>{roleLabel(String(r.role || ''))} · {departmentLabel(String(r.department || ''))} {r.age ? `· ${r.age} 岁` : ''}</div>
                     <div className={styles.reactionTooltipHexaco}>O:{r.hexaco?.O} C:{r.hexaco?.C} E:{r.hexaco?.E} A:{r.hexaco?.A} Em:{r.hexaco?.Em} HH:{r.hexaco?.HH}</div>
-                    <div className={styles.reactionTooltipHealth}>骨密度： {r.boneDensity}% · 辐射： {r.radiation}mSv · 心理： {r.psychScore}</div>
-                    <div className={styles.reactionTooltipQuote}>&ldquo;{r.quote}&rdquo;</div>
+                    <div className={styles.reactionTooltipHealth}>骨密度：{r.boneDensity}% · 辐射：{r.radiation}mSv · 心理：{r.psychScore}</div>
+                    <AiWritten as="div" authored={Boolean(r.quote)} className={styles.reactionTooltipQuote}>&ldquo;{r.quote}&rdquo;</AiWritten>
                     <div
                       className={styles.reactionTooltipMoodLine}
                       style={{ '--mood-color': moodColors[r.mood] || 'var(--text-3)' } as CSSProperties}
@@ -604,9 +606,9 @@ export function EventCard({ event, actorIndex, actorSlot }: EventCardProps) {
                 }>
                   <div className={[styles.reactionRow, i < Math.min(reactions.length, 4) - 1 ? styles.notLast : ''].filter(Boolean).join(' ')}>
                     <span className={styles.reactionRowName} style={sideStyle}>{r.name}</span>
-                    <span className={styles.reactionRowQuote}>
+                    <AiWritten authored={Boolean(r.quote)} className={styles.reactionRowQuote}>
                       &ldquo;{String(r.quote || '')}&rdquo;
-                    </span>
+                    </AiWritten>
                     <span
                       className={styles.reactionRowMoodPill}
                       style={{ '--mood-color': moodColors[r.mood] || 'var(--text-3)' } as CSSProperties}
@@ -642,7 +644,7 @@ export function EventCard({ event, actorIndex, actorSlot }: EventCardProps) {
                 <div>
                   <b className={styles.bulletinTooltipName} style={sideStyle}>{p.name}</b>{' '}
                   <span className={styles.bulletinTooltipRole}>{roleLabel(String(p.role || ''))} · {departmentLabel(String(p.department || ''))}</span>
-                  <div className={styles.bulletinTooltipBody}>{p.post}</div>
+                  <AiWritten as="div" authored={Boolean(p.post)} className={styles.bulletinTooltipBody}>{p.post}</AiWritten>
                   <div
                     className={styles.bulletinTooltipMood}
                     style={{ '--mood-color': moodColors[p.mood] || 'var(--text-3)' } as CSSProperties}
@@ -653,7 +655,7 @@ export function EventCard({ event, actorIndex, actorSlot }: EventCardProps) {
               }>
                 <div className={styles.bulletinRow}>
                   <span className={styles.bulletinName} style={sideStyle}>{p.name}</span>
-                  <span className={styles.bulletinPost}>{String(p.post || '')}</span>
+                  <AiWritten authored={Boolean(p.post)} className={styles.bulletinPost}>{String(p.post || '')}</AiWritten>
                   <span className={styles.bulletinLikes}>&hearts;{p.likes || 0}</span>
                 </div>
               </Tooltip>

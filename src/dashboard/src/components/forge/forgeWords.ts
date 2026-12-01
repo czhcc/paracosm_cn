@@ -74,9 +74,6 @@ export const LOOK_KEY_NAMES = {
   toDark: '切换为深色模式',
 } as const;
 
-/** The one label at the top of every trace. */
-export const AI_WRITTEN_LABEL = '由 AI 模型在本次 Paracosm 运行期间生成';
-
 /** What happened to a forge, in one sentence, as far as the run's record says. */
 export const RECORD_OUTCOME_SENTENCES: Readonly<Record<RecordOutcome, string>> = {
   passed: '已通过模型评审。',

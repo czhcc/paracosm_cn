@@ -2,8 +2,8 @@
  * What the server answers that the Run tab's first screen reads: the day's
  * free runs (GET /rate-limit), whether this is the hosted demo and its caps
  * (GET /admin-config), and the saved runs (GET /sessions, through
- * useSessions). Each is asked once a page, with two more reads: the day's
- * count is read again once its reset time has come while none is left, and
+ * useSessions). The fork dialog refreshes /admin-config when it opens. The
+ * day's count is read again once its reset time has come while none is left, and
  * a read of /admin-config that failed is tried again, at 2 seconds and then
  * at longer gaps up to 15. A press of Start that the server
  * refuses at the day's limit is kept too, so the screen says the limit
@@ -26,11 +26,15 @@ export interface RateLimitAnswer {
   limit: number;
   /** When the count resets, in milliseconds since the epoch. */
   resetAt: number;
+  turns?: number;
+  provider?: string;
+  models?: Record<string, string>;
 }
 
 /** The host's caps on a run on its keys. */
 export interface DemoCaps {
   maxTurns?: number;
+  maxActors?: number;
   maxPopulation?: number;
   maxActiveDepartments?: number;
 }
@@ -39,12 +43,26 @@ export interface DemoCaps {
 export type SessionRow = StoredSessionMeta & { pinned?: boolean };
 
 export type RateLimitState = { status: 'loading' | 'ready' | 'unlimited' | 'error'; answer?: RateLimitAnswer };
-type AdminConfigState = { status: 'loading' | 'ready' | 'error'; hostedDemo?: boolean; demoCaps?: DemoCaps };
+/**
+ * GET /admin-config as the first screen reads it: whether the server is the
+ * hosted demo and the host's caps on a run on its keys (`demoCaps`), the
+ * bounds on a run's leaders and turns (`run`), and the default number of
+ * runs a batch starts at once (`batch.maxConcurrency`).
+ */
+export interface AdminConfigState {
+  status: 'loading' | 'ready' | 'error';
+  hostedDemo?: boolean;
+  demoCaps?: DemoCaps;
+  run?: { minActors?: number; maxActors?: number; maxTurns?: number };
+  batch?: { maxConcurrency: number };
+}
 
 export interface ServerFacts {
   /** `refresh` asks again and answers what the server said, so a press of Start reads the count it acts on. */
   rateLimit: RateLimitState & { refresh(): Promise<RateLimitState> };
   adminConfig: AdminConfigState;
+  /** Checks settings again before a fork can be submitted. */
+  refreshAdminConfig(): void;
   /** `refresh` asks again and settles once the answer is in. */
   sessions: { status: SessionsStatus; rows: SessionRow[]; refresh(): Promise<void> };
   /** True once a press of Start was refused at the day's limit (POST /setup answered 429 with none left). */
@@ -63,7 +81,22 @@ export function noFreeRunLeft(facts: Pick<ServerFacts, 'rateLimit' | 'limitMet'>
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-const isWhole = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+const isWhole = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+
+/** A positive count that can be represented exactly. */
+export const isPositiveCount = (value: unknown): value is number => isWhole(value) && value > 0;
+
+const RUN_ROLES = ['commander', 'departments', 'judge', 'director', 'agentReactions'] as const;
+
+function runModels(value: unknown): Record<string, string> | undefined {
+  if (!isObject(value)) return undefined;
+  const models: Record<string, string> = {};
+  for (const role of RUN_ROLES) {
+    const id = typeof value[role] === 'string' ? value[role].trim() : '';
+    if (/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/.test(id)) models[role] = id;
+  }
+  return Object.keys(models).length ? models : undefined;
+}
 
 /** GET /rate-limit's answer: unlimited, a whole count, or an error when a field is missing. */
 export function parseRateLimit(body: unknown): RateLimitState {
@@ -71,7 +104,17 @@ export function parseRateLimit(body: unknown): RateLimitState {
   if (body.unlimited === true) return { status: 'unlimited' };
   const { allowed, remaining, limit, resetAt } = body;
   if (typeof allowed !== 'boolean' || !isWhole(remaining) || !isWhole(limit) || !isWhole(resetAt)) return { status: 'error' };
-  return { status: 'ready', answer: { allowed, remaining, limit, resetAt } };
+  const provider = typeof body.provider === 'string' ? body.provider.trim() : '';
+  const models = runModels(body.models);
+  return {
+    status: 'ready',
+    answer: {
+      allowed, remaining, limit, resetAt,
+      ...(isPositiveCount(body.turns) ? { turns: body.turns } : {}),
+      ...(provider ? { provider } : {}),
+      ...(models ? { models } : {}),
+    },
+  };
 }
 
 /** GET /admin-config's answer: hostedDemo when it is a boolean, and each cap that is a whole number above 0. */
@@ -83,11 +126,24 @@ export function parseAdminConfig(body: unknown): AdminConfigState {
   const demoCaps = body.demoCaps;
   if (isObject(demoCaps)) {
     const caps: DemoCaps = {};
-    for (const key of ['maxTurns', 'maxPopulation', 'maxActiveDepartments'] as const) {
+    for (const key of ['maxTurns', 'maxPopulation', 'maxActiveDepartments', 'maxActors'] as const) {
       const value = demoCaps[key];
-      if (isWhole(value) && value > 0) caps[key] = value;
+      if (isPositiveCount(value)) caps[key] = value;
     }
     out.demoCaps = caps;
+  }
+  if (isObject(body.run)) {
+    const { minActors, maxActors, maxTurns } = body.run;
+    const run: NonNullable<AdminConfigState['run']> = {};
+    if (isPositiveCount(minActors) && isPositiveCount(maxActors) && minActors <= maxActors) {
+      run.minActors = minActors;
+      run.maxActors = maxActors;
+    }
+    if (isPositiveCount(maxTurns)) run.maxTurns = maxTurns;
+    if (Object.keys(run).length) out.run = run;
+  }
+  if (isObject(body.batch) && isPositiveCount(body.batch.maxConcurrency)) {
+    out.batch = { maxConcurrency: body.batch.maxConcurrency };
   }
   return out;
 }
@@ -126,6 +182,11 @@ async function readRateLimit(): Promise<RateLimitState> {
 export function ServerFactsProvider({ children }: { children: ReactNode }) {
   const [rateLimit, setRateLimit] = useState<RateLimitState>({ status: 'loading' });
   const [adminConfig, setAdminConfig] = useState<AdminConfigState>({ status: 'loading' });
+  const [adminConfigRequest, setAdminConfigRequest] = useState(0);
+  const refreshAdminConfig = useCallback(() => {
+    setAdminConfig({ status: 'loading' });
+    setAdminConfigRequest(request => request + 1);
+  }, []);
   const [limitMet, setLimitMet] = useState(false);
   const sessions = useSessions();
   // The reset time of the day the kept refusal belongs to, when a count was read before it.
@@ -252,15 +313,16 @@ export function ServerFactsProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, []);
+  }, [adminConfigRequest]);
 
   const value = useMemo<ServerFacts>(() => ({
     rateLimit: { ...rateLimit, refresh: refreshRateLimit },
     adminConfig,
+    refreshAdminConfig,
     sessions: { status: sessions.status, rows: sessions.sessions as SessionRow[], refresh: refreshSessions },
     limitMet,
     markLimitMet,
-  }), [rateLimit, refreshRateLimit, adminConfig, sessions.status, sessions.sessions, refreshSessions, limitMet, markLimitMet]);
+  }), [rateLimit, refreshRateLimit, adminConfig, refreshAdminConfig, sessions.status, sessions.sessions, refreshSessions, limitMet, markLimitMet]);
 
   return <ServerFactsContext.Provider value={value}>{children}</ServerFactsContext.Provider>;
 }
@@ -270,4 +332,9 @@ export function useServerFacts(): ServerFacts {
   const facts = useContext(ServerFactsContext);
   if (!facts) throw new Error('useServerFacts must be used within ServerFactsProvider');
   return facts;
+}
+
+/** The server's answers inside ServerFactsProvider, or null where a view renders without it. */
+export function useServerFactsIfProvided(): ServerFacts | null {
+  return useContext(ServerFactsContext);
 }

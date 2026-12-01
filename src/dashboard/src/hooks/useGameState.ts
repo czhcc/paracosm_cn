@@ -1,3 +1,4 @@
+import type { ActorAuthorship } from '../../../engine/types.js';
 import { useMemo } from 'react';
 import type { SimEvent } from './useSSE';
 
@@ -32,6 +33,7 @@ export interface MetricsState {
 }
 
 export interface LeaderInfo {
+  aiAuthorship?: ActorAuthorship;
   name: string;
   archetype: string;
   unit: string;
@@ -48,6 +50,7 @@ export interface LeaderInfo {
  * `time` is legacy — tracked in audit F23 (generic time units).
  */
 export interface TurnEventInfo {
+  aiWrittenFields?: unknown;
   turn: number;
   time?: number;
   title: string;
@@ -82,6 +85,8 @@ export interface ActorSideState {
   environment?: Record<string, number | string | boolean>;
   event: TurnEventInfo | null;
   events: ProcessedEvent[];
+  /** Commander replies kept separately from the folded event list used by playback. */
+  decisionEvents?: Map<string, ProcessedEvent>;
   popHistory: number[];
   moraleHistory: number[];
   deaths: number;
@@ -104,6 +109,7 @@ export interface ActorSideState {
    *  lacked the field (older runs before the Zod migration). */
   pendingReasoning: string;
   pendingPolicies: string[];
+  pendingAiWrittenFields?: unknown;
   outcome: string | null;
   agentSnapshots: AgentSnapshot[][];
   currentEvents: Array<{ eventIndex: number; totalEvents: number; title: string; category: string }>;
@@ -283,22 +289,27 @@ function decisionsOf(artifact: unknown): Map<string, DecisionBarCheck | undefine
     const d = entry as { turn?: unknown; eventIndex?: unknown; barCheck?: unknown } | null;
     if (!d || typeof d.turn !== 'number') continue;
     const key = `${d.turn}:${typeof d.eventIndex === 'number' ? d.eventIndex : 0}`;
-    const b = (d.barCheck ?? null) as Record<string, unknown> | null;
-    if (!b || typeof b.boldChance !== 'number' || typeof b.bar !== 'number') {
-      checks.set(key, undefined);
-      continue;
-    }
-    checks.set(key, {
-      boldChance: b.boldChance,
-      bar: b.bar,
-      clearsBar: b.clearsBar === true,
-      choseBold: b.choseBold === true,
-      departs: b.departs === true,
-      departureFact: typeof b.departureFact === 'string' ? b.departureFact : '',
-      unexplained: b.unexplained === true,
-    });
+    checks.set(key, readBarCheck(d.barCheck));
   }
   return checks;
+}
+
+function decisionKey(turn: number | undefined, eventIndex: unknown): string {
+  return `${turn ?? ''}:${Number(eventIndex ?? 0)}`;
+}
+
+function readBarCheck(value: unknown): DecisionBarCheck | undefined {
+  const b = value as Record<string, unknown> | null | undefined;
+  if (!b || typeof b.boldChance !== 'number' || typeof b.bar !== 'number') return undefined;
+  return {
+    boldChance: b.boldChance,
+    bar: b.bar,
+    clearsBar: b.clearsBar === true,
+    choseBold: b.choseBold === true,
+    departs: b.departs === true,
+    departureFact: typeof b.departureFact === 'string' ? b.departureFact : '',
+    unexplained: b.unexplained === true,
+  };
 }
 
 /**
@@ -306,9 +317,8 @@ function decisionsOf(artifact: unknown): Map<string, DecisionBarCheck | undefine
  * useMemo by the hook below; exported for direct unit testing without a
  * React render context. `results` are the run's `result` events: a
  * leader's artifact keeps each decision's check against
- * the bar its prompt stated, which the stream's decision events do not
- * carry, so it is joined onto the outcome event of the same turn and event
- * (`_barCheck`) once the leader's result has arrived. A result names its
+ * the bar its prompt stated. Older outcomes can recover it from the
+ * result at the matching turn and event index. A result names its
  * leader by the runner's tag; the join goes by the name its artifact keeps.
  */
 export function computeGameState(sseEvents: SimEvent[], isComplete: boolean, results?: ReadonlyArray<RunResultForState>): GameState {
@@ -463,7 +473,7 @@ export function computeGameState(sseEvents: SimEvent[], isComplete: boolean, res
     const processed: ProcessedEvent = {
       id: `${i}-${evt.type}`,
       type: evt.type,
-      turn: dd.turn as number | undefined,
+      turn: typeof dd.turn === 'number' ? dd.turn : evt.turn,
       time: dd.time as number | undefined,
       data: dd,
     };
@@ -486,6 +496,7 @@ export function computeGameState(sseEvents: SimEvent[], isComplete: boolean, res
             category: info.category,
             emergent: dd.emergent as boolean || false,
             turnSummary: dd.turnSummary as string || '',
+            aiWrittenFields: dd.aiWrittenFields,
           };
         }
         s.events.push(processed);
@@ -504,6 +515,7 @@ export function computeGameState(sseEvents: SimEvent[], isComplete: boolean, res
         s.pendingRationale = '';
         s.pendingReasoning = '';
         s.pendingPolicies = [];
+        s.pendingAiWrittenFields = undefined;
         if (dd.turn) state.turn = dd.turn as number;
         if (dd.time) state.time = dd.time as number;
         if (dd.title && !['Director generating...', '事件导演正在生成…'].includes(String(dd.title))) {
@@ -515,6 +527,7 @@ export function computeGameState(sseEvents: SimEvent[], isComplete: boolean, res
             category: dd.category as string || '',
             emergent: dd.emergent as boolean || false,
             turnSummary: dd.turnSummary as string || '',
+            aiWrittenFields: dd.aiWrittenFields,
           };
         }
         if (dd.metrics) {
@@ -563,20 +576,28 @@ export function computeGameState(sseEvents: SimEvent[], isComplete: boolean, res
         s.pendingRationale = dd.rationale as string || '';
         s.pendingReasoning = dd.reasoning as string || '';
         s.pendingPolicies = (dd.selectedPolicies as string[]) || [];
+        s.pendingAiWrittenFields = dd.aiWrittenFields;
+        (s.decisionEvents ??= new Map()).set(decisionKey(processed.turn, dd.eventIndex), processed);
         break;
 
       case 'outcome': {
         const outcome = dd.outcome as string || '';
         s.outcome = outcome;
         s.decisions++;
+        const barCheck = readBarCheck(dd.barCheck);
+        const timedDecision = s.decisionEvents?.get(decisionKey(processed.turn, dd.eventIndex));
+        const untimedDecision = s.pendingDecision ? s.decisionEvents?.get(decisionKey(undefined, dd.eventIndex)) : undefined;
+        const decision = (timedDecision ?? untimedDecision)?.data;
         s.events.push({
           ...processed,
           data: {
             ...dd,
-            _decision: s.pendingDecision,
-            _rationale: s.pendingRationale,
-            _reasoning: s.pendingReasoning,
-            _policies: s.pendingPolicies,
+            _decision: decision?.decision ?? dd._decision ?? '',
+            _rationale: decision?.rationale ?? dd._rationale ?? '',
+            _reasoning: decision?.reasoning ?? dd._reasoning ?? '',
+            _policies: decision?.selectedPolicies ?? dd._policies ?? [],
+            aiWrittenFields: decision ? decision.aiWrittenFields : dd.aiWrittenFields,
+            ...(barCheck ? { _barCheck: barCheck } : {}),
           },
         });
         // Decision has resolved into an outcome — clear the pending
@@ -586,6 +607,7 @@ export function computeGameState(sseEvents: SimEvent[], isComplete: boolean, res
         s.pendingRationale = '';
         s.pendingReasoning = '';
         s.pendingPolicies = [];
+        s.pendingAiWrittenFields = undefined;
         break;
       }
 
@@ -650,6 +672,7 @@ export function computeGameState(sseEvents: SimEvent[], isComplete: boolean, res
         actor.pendingRationale = '';
         actor.pendingReasoning = '';
         actor.pendingPolicies = [];
+        actor.pendingAiWrittenFields = undefined;
       }
     }
   }

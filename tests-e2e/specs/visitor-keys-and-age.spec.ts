@@ -1,5 +1,8 @@
-import { expect, test, type Page } from '@playwright/test';
+import { networkInterfaces } from 'node:os';
+import { openTab } from '../support/frame.js';
+import { expect, test, type Page, type Request } from '@playwright/test';
 import { mars, settingsBody } from '../../tests/cli/helpers/run-server.js';
+import { pressStart } from '../support/start-run.js';
 
 const RUN_SERVER = 'http://127.0.0.1:3470';
 const CONSENT_SERVER = 'http://127.0.0.1:3464';
@@ -8,11 +11,11 @@ const SLOT = 'paracosm:keyOverrides';
 const LAST_LAUNCH = 'paracosm:lastLaunchConfig';
 const MARKER = 'visitor-key-browser-fixture';
 const SEARCH_MARKER = 'visitor-search-browser-fixture';
-const AGE = "未满 18 岁须经父母或监护人同意。此服务不适用于 13 岁以下儿童。";
-const TEACHERS = "教师可以自行运行仿真并在课堂上展示，或分享回放链接。回放仅播放已结束的运行，不会向 AI 模型发送新数据。学生自行开始运行须年满 13 岁，并取得父母或监护人的同意。";
-const TERMS = "如果添加自己的 API 密钥，即确认该密钥归你所有，且服务商的条款允许你在此使用。";
-const PRIVACY = "如果添加 API 密钥，我们会将其用于你启动的运行和聊天。浏览器标签页会保留密钥，直到关闭标签页或点击“清除我的密钥”。服务器仅在内存中保留使用中的密钥，停用后最多保留 30 分钟，随后清除。每个密钥只会发送给对应的服务商。";
-const CHILDREN = 'Paracosm 面向一般公众，不面向 13 岁以下儿童，我们也不会明知而收集其个人信息。如果你认为有 13 岁以下儿童使用了本服务，请联系 team@frame.dev，我们会删除持有的相关信息。';
+const AGE = "Under 18? You need a parent's or guardian's permission to use this. Not for children under 13.";
+const TEACHERS = "For teachers: run a simulation yourself and show it to your class, or share its replay link. A replay only plays back a finished run, and sends nothing new to an AI model.";
+const TERMS = "If you add your own API key, you confirm it is yours and that your provider's terms let you use it here.";
+const PRIVACY = "If you add API keys, we use them for the runs and chats you start. This tab keeps them until it closes or you select Forget my keys. Our server holds them in memory while in use and for up to 30 minutes afterward, then drops them. Each key is sent only to the provider it belongs to.";
+const CHILDREN = 'Paracosm is for a general audience. It is not directed to children under 13, and we do not knowingly collect personal information from them. If you believe a child under 13 has used it, write to team@frame.dev and we will delete what we hold.';
 const PROVIDERS = ['openai', 'anthropic', 'serper', 'firecrawl', 'tavily', 'cohere'];
 const field = (page: Page, provider: string) => page.locator(`#key-${provider}`);
 const keyGroup = (page: Page) => page.getByRole('group', { name: 'API 密钥', exact: true });
@@ -74,10 +77,10 @@ test('the first dashboard load moves an old model and search key to tab storage'
     localStorage.setItem(launchSlot, oldLaunch);
   }, { slot: SLOT, old, launchSlot: LAST_LAUNCH, oldLaunch });
   await page.goto(`${RUN_SERVER}/sim`);
-  await expect(page.getByTestId('note-adults')).toBeAttached();
+  await expect(page.getByTestId('note-ai')).toBeAttached();
   await expect.poll(() => stores(page)).toEqual({ local: null, session: old });
   expect(await savedLaunch(page)).toEqual(settingsBody(mars));
-  await page.getByRole('tab', { name: '设置' }).click();
+  await openTab(page, 'settings');
   await expect(field(page, 'openai')).toHaveValue(MARKER);
   await expect(field(page, 'tavily')).toHaveValue(SEARCH_MARKER);
 });
@@ -188,12 +191,16 @@ test('Settings, Terms, Privacy, the start path, footer and share help show the a
   await expect(lines.getByRole('link')).toHaveAttribute('href', '/#get-started');
 
   await page.goto(`${RUN_SERVER}/sim`);
-  await expect(page.getByTestId('note-adults')).toHaveText(AGE);
-  await expect(page.getByTestId('foot-adults')).toHaveText(AGE);
+  // The age terms live in the landing's Terms section alone, never on the app's screens.
+  await expect(page.getByTestId('note-adults')).toHaveCount(0);
+  await expect(page.getByTestId('foot-adults')).toHaveCount(0);
+  await expect(page.getByText(AGE, { exact: true })).toHaveCount(0);
 
   await page.goto(`${RUN_SERVER}/#about`);
   await expect(page.locator('#about').getByText(TEACHERS, { exact: true })).toBeAttached();
   await expect(page.locator('#terms').getByText(TERMS, { exact: true })).toBeAttached();
+  await expect(page.locator('#terms').getByText(AGE, { exact: true })).toBeAttached();
+  await expect(page.locator('#about')).not.toContainText("guardian's permission");
   await expect(page.locator('#privacy').getByText(PRIVACY, { exact: true })).toBeAttached();
   await expect(page.locator('#privacy').getByText(CHILDREN, { exact: true })).toBeAttached();
 
@@ -205,9 +212,9 @@ test('Settings, Terms, Privacy, the start path, footer and share help show the a
   const note = page.getByRole('status', { name: '分享链接' });
   await expect(note.getByText(TEACHERS, { exact: true })).toBeVisible();
 
-  await note.getByRole('button', { name: '关闭', exact: true }).click();
-  await page.getByRole('tab', { name: '聊天', exact: true }).click();
-  await expect(page.getByText('开始自己的运行后，即可与其中的角色聊天。', { exact: true })).toBeVisible();
+  await note.getByRole('button', { name: 'Close', exact: true }).click();
+  await openTab(page, 'chat');
+  await expect(page.getByText('Start your own run to chat with its characters.', { exact: true })).toBeVisible();
   await expect(page.getByRole('region', { name: 'Agent chat', exact: true })).toHaveCount(0);
   expect(chats).toEqual([]);
 });
@@ -217,7 +224,174 @@ async function openShareNote(page: Page) {
   const { sessions } = await response.json() as { sessions: { id: string }[] };
   expect(sessions).toHaveLength(1);
   await page.goto(`${REPLAY_SERVER}/sim?replay=${encodeURIComponent(sessions[0].id)}&tab=sim`);
-  await expect(page.getByRole('status').filter({ hasText: /^正在回放/i })).toBeVisible();
-  await page.getByRole('button', { name: '打开运行操作菜单' }).click();
-  await page.getByRole('menuitem', { name: /分享可视化链接/ }).click();
+  await expect(page.getByRole('status').filter({ hasText: /^Watching a saved run/i })).toBeVisible();
+  await page.getByRole('button', { name: 'Open run actions menu' }).click();
+  await page.getByRole('menuitem', { name: /Share viz link/ }).click();
+}
+
+// A scripted-runner server these tests have to themselves (playwright.config.ts): the runs they start take no place
+// on the server the run-per-visitor spec fills to its cap.
+const SCRIPTED_SERVER_PORT = 3475;
+const VISITOR_KEY = 'sk-test-0000';
+const REFUSAL = 'Send API keys over HTTPS, or use a dashboard on this computer.';
+
+function networkDashboard(): string {
+  const address = Object.values(networkInterfaces()).flat().find(entry => entry?.family === 'IPv4' && !entry.internal);
+  if (!address) throw new Error('The visitor-key browser test needs a non-loopback IPv4 address.');
+  return `http://${address.address}:${SCRIPTED_SERVER_PORT}`;
+}
+
+function recordRequests(page: Page): Request[] {
+  const requests: Request[] = [];
+  page.on('request', request => requests.push(request));
+  return requests;
+}
+
+function expectNoVisitorKey(requests: Request[]): void {
+  const matchingPaths = requests
+    .filter(request => request.postData()?.includes(VISITOR_KEY))
+    .map(request => new URL(request.url()).pathname);
+  expect(matchingPaths).toEqual([]);
+}
+
+const againButton = (page: Page) => page.getByRole('button', { name: /Run again with seed/ });
+const chatRegion = (page: Page) => page.getByRole('region', { name: 'Agent chat' });
+
+async function enterVisitorKey(page: Page): Promise<void> {
+  await openTab(page, 'settings');
+  await field(page, 'openai').fill(VISITOR_KEY);
+}
+
+async function saveLastLaunch(page: Page): Promise<void> {
+  // Run again uses the saved Settings launch, which Start does not write.
+  await page.evaluate(({ slot, launch }) => localStorage.setItem(slot, launch),
+    { slot: LAST_LAUNCH, launch: JSON.stringify(settingsBody(mars)) });
+}
+
+async function typeChat(page: Page): Promise<void> {
+  await openTab(page, 'chat');
+  await chatRegion(page).getByRole('button', { name: /Lena Ortiz/ }).first().click();
+  await chatRegion(page).getByRole('textbox', { name: 'Message Lena Ortiz' }).fill('How is the greenhouse?');
+}
+
+test('network HTTP keeps the visitor key in Settings through Start, Run again and chat', async ({ page }) => {
+  const requests = recordRequests(page);
+  await page.goto(`${networkDashboard()}/sim?tab=sim`);
+  expect(await page.evaluate(() => window.isSecureContext)).toBe(false);
+
+  // A search field that holds only spaces is no key to the server, so it
+  // holds no run back here either.
+  await openTab(page, 'settings');
+  await field(page, 'serper').fill('   ');
+
+  // Make a finished Mars Genesis run without a visitor key, using the real
+  // scenario and /setup. That supplies both Run again and the Chat roster.
+  await pressStart(page);
+  await expect(againButton(page)).toBeEnabled();
+  await enterVisitorKey(page);
+  await saveLastLaunch(page);
+  const settingsRefusal = keyGroup(page).getByText(REFUSAL, { exact: true });
+  await expect.soft(settingsRefusal).toBeVisible();
+
+  await typeChat(page);
+  await chatRegion(page).getByRole('button', { name: 'Send', exact: true }).click();
+  await expect.soft(chatRegion(page).getByText(REFUSAL, { exact: true })).toBeVisible();
+
+  await openTab(page, 'sim');
+  await againButton(page).click();
+  await expect.soft(againButton(page).locator('..').getByText(REFUSAL, { exact: true })).toBeVisible();
+
+  await pressStart(page);
+  await expect.soft(page.getByTestId('start-band').getByText(REFUSAL, { exact: true })).toBeVisible();
+  await openTab(page, 'settings');
+  await expect(field(page, 'openai')).toHaveValue(VISITOR_KEY);
+  expectNoVisitorKey(requests);
+});
+
+test('loopback HTTP still sends the visitor key on Start, Run again and chat', async ({ page }) => {
+  const requests = recordRequests(page);
+  // Keep the browser's real chat request and answer without calling a model.
+  await page.route('**/chat', route => route.fulfill({ json: { reply: 'The greenhouse is open.' } }));
+  await page.goto(`http://localhost:${SCRIPTED_SERVER_PORT}/sim?tab=sim`);
+  expect(await page.evaluate(() => window.isSecureContext)).toBe(true);
+  await enterVisitorKey(page);
+  await saveLastLaunch(page);
+  await expect(keyGroup(page).getByText(REFUSAL, { exact: true })).toHaveCount(0);
+
+  await pressStart(page);
+  await expect(againButton(page)).toBeEnabled();
+  const rerun = page.waitForResponse(response => new URL(response.url()).pathname === '/setup');
+  const loaded = page.waitForEvent('load');
+  await againButton(page).click();
+  expect((await rerun).ok()).toBe(true);
+  await loaded;
+  await expect(againButton(page)).toBeEnabled();
+
+  await typeChat(page);
+  await chatRegion(page).getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(chatRegion(page).getByText('The greenhouse is open.')).toBeVisible();
+
+  const keyRequests = requests.filter(request => request.postData()?.includes(VISITOR_KEY));
+  expect(keyRequests.map(request => new URL(request.url()).pathname)).toEqual(['/setup', '/setup', '/chat']);
+  for (const request of keyRequests) expect(request.postDataJSON()).toMatchObject({ apiKey: VISITOR_KEY });
+});
+
+test('a key forgotten while a Digital Twin run waits on its reset never reaches that run', async ({ page }) => {
+  // The twin run's own answer is not under test: the request's body is.
+  const twinBodies: string[] = [];
+  await page.route('**/api/quickstart/simulate-intervention', route => {
+    twinBodies.push(route.request().postData() ?? '');
+    return route.fulfill({ status: 500, json: { error: 'The twin run is not under test here.' } });
+  });
+  await page.goto(`http://localhost:${SCRIPTED_SERVER_PORT}/sim?tab=settings`);
+  await field(page, 'openai').fill(VISITOR_KEY);
+  await field(page, 'openai').blur();
+  await expect.poll(async () => (await stores(page)).session ?? '').toContain(VISITOR_KEY);
+  await page.goto(`http://localhost:${SCRIPTED_SERVER_PORT}/sim?tab=quickstart`);
+
+  // Hold the reset's /clear, which the card awaits before it posts the run.
+  let releaseClear = () => {};
+  const clearHeld = new Promise<void>(resolve => { releaseClear = resolve; });
+  let clearSeen = () => {};
+  const clearArrived = new Promise<void>(resolve => { clearSeen = resolve; });
+  await page.route('**/clear', async route => {
+    clearSeen();
+    await clearHeld;
+    await route.continue();
+  });
+  await page.getByRole('button', { name: 'Patient · treatment' }).click();
+  await page.getByRole('button', { name: 'Run digital twin' }).click();
+  await clearArrived;
+
+  await openTab(page, 'settings');
+  await page.getByRole('button', { name: 'Forget my keys', exact: true }).click();
+  await expect.poll(async () => (await stores(page)).session ?? '').not.toContain(VISITOR_KEY);
+  releaseClear();
+
+  await expect.poll(() => twinBodies.length).toBe(1);
+  expect(twinBodies[0]).not.toContain(VISITOR_KEY);
+});
+
+for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 900 }]) {
+  for (const look of ['dark', 'light'] as const) {
+    test(`network HTTP key notice at ${viewport.width} in ${look}`, async ({ page }, testInfo) => {
+      // Every project would write the same four files, so one project takes the pictures.
+      test.skip(testInfo.project.name !== 'chromium-desktop', 'The desktop project takes the pictures.');
+      await page.setViewportSize(viewport);
+      await page.emulateMedia({ colorScheme: look, reducedMotion: 'reduce' });
+      await page.addInitScript(theme => localStorage.setItem('paracosm-theme', theme), look);
+      await page.goto(`${networkDashboard()}/sim?tab=settings`);
+      const settings = keyGroup(page);
+      await expect(settings.getByText(REFUSAL, { exact: true })).toBeVisible();
+      // Give the Settings scroll pane enough height to capture the whole fieldset.
+      const height = await settings.evaluate(el => Math.ceil(el.getBoundingClientRect().height));
+      await page.setViewportSize({ width: viewport.width, height: Math.max(viewport.height, height + 240) });
+      await settings.scrollIntoViewIfNeeded();
+      await expect(settings).toBeInViewport({ ratio: 0.99 });
+      await settings.screenshot({
+        path: `test-pictures/keys-secure-context/${viewport.width}-${look}.png`,
+        animations: 'disabled',
+      });
+    });
+  }
 }

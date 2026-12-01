@@ -1,3 +1,4 @@
+import { AiWritten } from '../shared/AiWritten';
 import * as React from 'react';
 import { localizeTemplate } from '../../template-localization';
 import { useEffect, useMemo, useRef, useState, useCallback, type CSSProperties } from 'react';
@@ -35,9 +36,10 @@ interface VerdictCardProps {
   verdict: Record<string, unknown>;
   /** Names the run the page shows; see {@link useVerdictExport}. */
   shownRun?: string;
+  pairTone?: boolean;
 }
 
-function ScoreBar({ label, a, b }: { label: string; a: number; b: number }) {
+function ScoreBar({ label, a, b, pairTone }: { label: string; a: number; b: number; pairTone?: boolean }) {
   // VerdictScoresSchema clamps to 0-10. Using the score-ceiling (10)
   // as the bar denominator means equal scores render equal-length bars
   // proportional to the absolute scale: 9 vs 9 fills 90%, 5 vs 5 fills
@@ -60,7 +62,7 @@ function ScoreBar({ label, a, b }: { label: string; a: number; b: number }) {
             className={styles.scoreBarFillLeft}
             style={{
               '--bar-pct': aPct,
-              '--bar-color': a >= b ? 'var(--vis)' : 'var(--border-hl)',
+              '--bar-color': pairTone ? 'var(--edge-control)' : a >= b ? 'var(--vis)' : 'var(--border-hl)',
             } as CSSProperties}
           />
         </div>
@@ -69,7 +71,7 @@ function ScoreBar({ label, a, b }: { label: string; a: number; b: number }) {
             className={styles.scoreBarFillRight}
             style={{
               '--bar-pct': bPct,
-              '--bar-color': b >= a ? 'var(--eng)' : 'var(--border-hl)',
+              '--bar-color': pairTone ? 'var(--edge-control)' : b >= a ? 'var(--eng)' : 'var(--border-hl)',
             } as CSSProperties}
           />
         </div>
@@ -78,7 +80,7 @@ function ScoreBar({ label, a, b }: { label: string; a: number; b: number }) {
   );
 }
 
-function StatRow({ label, a, b, format, scenarioFormat, currency, direction }: {
+function StatRow({ label, a, b, format, scenarioFormat, currency, direction, pairTone }: {
   label: string;
   /** Undefined only for a scenario score a run does not hold; it reads n/a. */
   a: number | undefined;
@@ -90,6 +92,7 @@ function StatRow({ label, a, b, format, scenarioFormat, currency, direction }: {
   currency?: string;
   /** Which way is better for a scenario score (higher by default). */
   direction?: 'higher' | 'lower';
+  pairTone?: boolean;
 }) {
   const fmt = (v: number | undefined) => {
     if (scenarioFormat) return formatScenarioStat(v, scenarioFormat, currency);
@@ -104,7 +107,7 @@ function StatRow({ label, a, b, format, scenarioFormat, currency, direction }: {
       <span
         className={styles.statValueA}
         style={{
-          '--stat-color': better === 'a' ? 'var(--vis)' : 'var(--text-2)',
+          '--stat-color': pairTone ? 'var(--text-1)' : better === 'a' ? 'var(--vis)' : 'var(--text-2)',
           '--stat-weight': better === 'a' ? '700' : '400',
         } as CSSProperties}
       >
@@ -114,7 +117,7 @@ function StatRow({ label, a, b, format, scenarioFormat, currency, direction }: {
       <span
         className={styles.statValueB}
         style={{
-          '--stat-color': better === 'b' ? 'var(--eng)' : 'var(--text-2)',
+          '--stat-color': pairTone ? 'var(--text-1)' : better === 'b' ? 'var(--eng)' : 'var(--text-2)',
           '--stat-weight': better === 'b' ? '700' : '400',
         } as CSSProperties}
       >
@@ -262,8 +265,8 @@ function useVerdictExport(v: VerdictData, shownRun?: string): { copied: boolean;
  * screen reader announces them when they arrive. A copy that works puts
  * {@link VERDICT_COPIED} there for a screen reader alone.
  */
-export function VerdictDetails({ v, onExport, copied, notCopied }: { v: VerdictData; onExport?: () => void; copied?: boolean; notCopied?: boolean }) {
-  const winColor = winColorFor(v.winner);
+export function VerdictDetails({ v, onExport, copied, notCopied, pairTone }: { v: VerdictData; onExport?: () => void; copied?: boolean; notCopied?: boolean; pairTone?: boolean }) {
+  const winColor = pairTone ? 'var(--text-1)' : winColorFor(v.winner);
   return (
     <>
       <div className={styles.headerRow}>
@@ -275,7 +278,7 @@ export function VerdictDetails({ v, onExport, copied, notCopied }: { v: VerdictD
           >
             {v.winner === 'tie' ? '平局' : `${v.winnerName} 获胜`}
           </div>
-          <div className={styles.headerHeadline}>{v.headline}</div>
+          <AiWritten as="div" className={styles.headerHeadline} authored={Boolean(v.headline)}>{v.headline}</AiWritten>
         </div>
         {onExport && (
           <div className={styles.exportWrap}>
@@ -296,46 +299,46 @@ export function VerdictDetails({ v, onExport, copied, notCopied }: { v: VerdictD
         </div>
       )}
 
-      <div className={styles.summary}>{v.summary}</div>
+      <AiWritten as="div" className={styles.summary} authored={Boolean(v.summary)}>{v.summary}</AiWritten>
 
       <div className={styles.divergenceBox}>
         <span className={styles.divergenceLabel}>关键分歧</span>
-        <div className={styles.divergenceBody}>{v.keyDivergence}</div>
+        <AiWritten as="div" className={styles.divergenceBody} authored={Boolean(v.keyDivergence)}>{v.keyDivergence}</AiWritten>
       </div>
 
       <div className={styles.matchupRow}>
         <div className={styles.matchupSide}>
-          <div className={styles.matchupNameA}>{v.leaderA?.name || '决策者 A'}</div>
+          <div className={styles.matchupNameA} style={pairTone ? { color: 'var(--text-1)' } : undefined}>{v.leaderA?.name || '决策者 A'}</div>
           <div className={styles.matchupArchetype}>{localizeTemplate(v.leaderA?.archetype)}</div>
         </div>
         <div className={styles.matchupVs}>对比</div>
         <div className={styles.matchupSide}>
-          <div className={styles.matchupNameB}>{v.leaderB?.name || '决策者 B'}</div>
+          <div className={styles.matchupNameB} style={pairTone ? { color: 'var(--text-1)' } : undefined}>{v.leaderB?.name || '决策者 B'}</div>
           <div className={styles.matchupArchetype}>{localizeTemplate(v.leaderB?.archetype)}</div>
         </div>
       </div>
 
       <div className={styles.scoreBarsWrap}>
-        <ScoreBar label="生存" a={v.scores.a?.survival ?? 0} b={v.scores.b?.survival ?? 0} />
-        <ScoreBar label="繁荣" a={v.scores.a?.prosperity ?? 0} b={v.scores.b?.prosperity ?? 0} />
-        <ScoreBar label="士气" a={v.scores.a?.morale ?? 0} b={v.scores.b?.morale ?? 0} />
-        <ScoreBar label="创新" a={v.scores.a?.innovation ?? 0} b={v.scores.b?.innovation ?? 0} />
+        <ScoreBar pairTone={pairTone} label="生存" a={v.scores.a?.survival ?? 0} b={v.scores.b?.survival ?? 0} />
+        <ScoreBar pairTone={pairTone} label="繁荣" a={v.scores.a?.prosperity ?? 0} b={v.scores.b?.prosperity ?? 0} />
+        <ScoreBar pairTone={pairTone} label="士气" a={v.scores.a?.morale ?? 0} b={v.scores.b?.morale ?? 0} />
+        <ScoreBar pairTone={pairTone} label="创新" a={v.scores.a?.innovation ?? 0} b={v.scores.b?.innovation ?? 0} />
       </div>
 
       {v.finalStats && (
         <div className={styles.finalStats}>
           <div className={styles.finalStatsLabel}>{finalStatsTitle(v.settlementNoun)}</div>
           {scenarioStatRows(v.finalStats)?.map(r => (
-            <StatRow key={r.id} label={scenarioStatLabel(r)} a={r.a} b={r.b} scenarioFormat={r.format} currency={r.currency} direction={r.better} />
+            <StatRow pairTone={pairTone} key={r.id} label={scenarioStatLabel(r)} a={r.a} b={r.b} scenarioFormat={r.format} currency={r.currency} direction={r.better} />
           )) ?? (<>
-            <StatRow label="人口" a={v.finalStats.a?.population ?? 0} b={v.finalStats.b?.population ?? 0} />
-            <StatRow label="士气" a={v.finalStats.a?.morale ?? 0} b={v.finalStats.b?.morale ?? 0} format="percent" />
-            <StatRow label="食物（月）" a={v.finalStats.a?.food ?? 0} b={v.finalStats.b?.food ?? 0} format="decimal" />
-            <StatRow label="功率（kW）" a={v.finalStats.a?.power ?? 0} b={v.finalStats.b?.power ?? 0} format="decimal" />
-            <StatRow label="模块" a={v.finalStats.a?.modules ?? 0} b={v.finalStats.b?.modules ?? 0} format="decimal" />
-            <StatRow label="科研" a={v.finalStats.a?.science ?? 0} b={v.finalStats.b?.science ?? 0} />
+            <StatRow pairTone={pairTone} label="人口" a={v.finalStats.a?.population ?? 0} b={v.finalStats.b?.population ?? 0} />
+            <StatRow pairTone={pairTone} label="士气" a={v.finalStats.a?.morale ?? 0} b={v.finalStats.b?.morale ?? 0} format="percent" />
+            <StatRow pairTone={pairTone} label="食物（月）" a={v.finalStats.a?.food ?? 0} b={v.finalStats.b?.food ?? 0} format="decimal" />
+            <StatRow pairTone={pairTone} label="功率（kW）" a={v.finalStats.a?.power ?? 0} b={v.finalStats.b?.power ?? 0} format="decimal" />
+            <StatRow pairTone={pairTone} label="模块" a={v.finalStats.a?.modules ?? 0} b={v.finalStats.b?.modules ?? 0} format="decimal" />
+            <StatRow pairTone={pairTone} label="科研" a={v.finalStats.a?.science ?? 0} b={v.finalStats.b?.science ?? 0} />
           </>)}
-          <StatRow label="已创建工具" a={v.finalStats.a?.tools ?? 0} b={v.finalStats.b?.tools ?? 0} />
+          <StatRow pairTone={pairTone} label="已创建工具" a={v.finalStats.a?.tools ?? 0} b={v.finalStats.b?.tools ?? 0} />
         </div>
       )}
     </>
@@ -355,7 +358,7 @@ export function VerdictDetails({ v, onExport, copied, notCopied }: { v: VerdictD
  * showed no verdict in the SIM body even when `cohort_verdict` had
  * landed cleanly.
  */
-export function VerdictPanel({ verdict: raw, shownRun }: VerdictCardProps) {
+export function VerdictPanel({ verdict: raw, shownRun, pairTone = false }: VerdictCardProps) {
   const v = raw as unknown as VerdictData & { mode?: string; rankings?: unknown; winnerIndex?: number };
   const { copied, notCopied, exportVerdict } = useVerdictExport(v, shownRun);
   // Collapsible: clicking the close button shrinks the panel to a
@@ -373,7 +376,7 @@ export function VerdictPanel({ verdict: raw, shownRun }: VerdictCardProps) {
   if (mode === 'cohort' && !Array.isArray(v.rankings)) return null;
   const winColor = mode === 'cohort'
     ? getActorColorVar(typeof v.winnerIndex === 'number' ? v.winnerIndex : 0)
-    : winColorFor(v.winner);
+    : pairTone ? 'var(--edge-control)' : winColorFor(v.winner);
   if (!expanded) {
     const headline = v.headline ?? (mode === 'cohort'
       ? `${String(v.winner)} leads`
@@ -382,12 +385,13 @@ export function VerdictPanel({ verdict: raw, shownRun }: VerdictCardProps) {
       <button
         type="button"
         className={styles.panelCollapsed}
+        data-watch-verdict={pairTone || undefined}
         style={{ '--win-color': winColor } as CSSProperties}
         onClick={() => setExpanded(true)}
         aria-label="展开结论"
       >
         <span className={styles.panelCollapsedDot} aria-hidden="true" />
-        <span className={styles.panelCollapsedText}>评判： {headline}</span>
+        <span className={styles.panelCollapsedText}>评判：<AiWritten authored={Boolean(v.headline)}>{headline}</AiWritten></span>
         <span className={styles.panelCollapsedHint}>（点击展开）</span>
       </button>
     );
@@ -395,6 +399,7 @@ export function VerdictPanel({ verdict: raw, shownRun }: VerdictCardProps) {
   return (
     <div
       className={styles.panel}
+      data-watch-verdict={pairTone || undefined}
       style={{ '--win-color': winColor } as CSSProperties}
     >
       <button
@@ -408,7 +413,7 @@ export function VerdictPanel({ verdict: raw, shownRun }: VerdictCardProps) {
       </button>
       {mode === 'cohort'
         ? <CohortVerdictDetails v={v as unknown as Record<string, unknown>} />
-        : <VerdictDetails v={v} onExport={exportVerdict} copied={copied} notCopied={notCopied} />}
+        : <VerdictDetails v={v} onExport={exportVerdict} copied={copied} notCopied={notCopied} pairTone={pairTone} />}
     </div>
   );
 }
@@ -452,7 +457,7 @@ export function VerdictCard({ verdict: raw }: VerdictCardProps) {
       >
         <span className={styles.bannerKicker}>评判</span>
         <span className={styles.bannerWinner}>{winnerLabel}</span>
-        <span className={styles.bannerHeadline}>{v.headline}</span>
+        <AiWritten className={styles.bannerHeadline} authored={Boolean(v.headline)}>{v.headline}</AiWritten>
         <span className={styles.bannerCta}>查看完整评判 →</span>
       </button>
 

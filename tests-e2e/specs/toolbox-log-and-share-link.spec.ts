@@ -33,6 +33,7 @@
  * test-pictures/toolbox-log-and-share-link/, which CI uploads.
  */
 import { test, expect, type Locator, type Page, type APIRequestContext } from '@playwright/test';
+import { openTab } from '../support/frame.js';
 
 test.skip(!!process.env.PARACOSM_E2E_BASE_URL, 'The stored run lives on a local server of its own.');
 
@@ -58,6 +59,15 @@ async function storedSessionId(request: APIRequestContext): Promise<string> {
   const { sessions } = await res.json() as { sessions: Array<{ id: string }> };
   expect(sessions).toHaveLength(1);
   return sessions[0].id;
+}
+
+/** Wait for the stored pair's completion even when it has no verdict frame. */
+async function expectRecordedEnd(page: Page): Promise<void> {
+  const line = page.getByRole('slider', { name: 'Run line' });
+  await expect(line).toHaveAttribute('aria-valuenow', '2', { timeout: 30_000 });
+  await expect(page.getByRole('status', { name: /^Simulation status: Complete\./ })).toBeVisible();
+  await expect(line.locator('[data-run-mark="end"]')).toHaveAttribute('data-selected', 'true');
+  await expect(line).toHaveAttribute('aria-valuetext', 'Verdict');
 }
 
 async function useLook(page: Page, look: 'light' | 'dark'): Promise<void> {
@@ -197,8 +207,11 @@ const CODE_COPIED = '代码已复制。';
 /** What a landing page code block says when its Copy key's copy does not happen. */
 const CODE_NOT_COPIED = '浏览器未复制代码，请选中代码后手动复制。';
 
-/** The landing page's install code block, the first one with a Copy key. */
-const installBlock = (page: Page) => page.locator('.code-block').filter({ hasText: 'Install (npm, pnpm, or bun)' });
+/** The landing page's first code example, the Quickstart, which shows with its Copy key before any press. */
+const installBlock = (page: Page) => page.locator('#example-quickstart .lp-code');
+
+/** The Copy key of a landing page code example, named for what it copies. */
+const CODE_COPY_KEY = 'Copy the example';
 
 /** The page errors that name the clipboard, gathered from now on. */
 function clipboardErrorsOf(page: Page): string[] {
@@ -395,7 +408,7 @@ for (const size of WIDTHS) {
         const clipboardErrors = clipboardErrorsOf(page);
         await page.goto('/');
         const block = installBlock(page);
-        await block.getByRole('button', { name: '复制', exact: true }).click();
+        await block.getByRole('button', { name: CODE_COPY_KEY, exact: true }).click();
 
         // Wait a moment for the words so the picture holds them; the checks below decide.
         await block.getByRole('status').waitFor({ timeout: 5_000 }).catch(() => undefined);
@@ -418,9 +431,9 @@ test.describe('the other copy keys and the Library\'s address', () => {
       if (/clipboard|writeText/i.test(error.message)) clipboardErrors.push(error.message);
     });
     await page.goto(`/sim?replay=${encodeURIComponent(id)}&tab=sim`);
-    await expect(page.getByRole('progressbar', { name: '仿真进度，第 2 / 2 回合' })).toBeVisible({ timeout: 30_000 });
-    await page.getByRole('button', { name: '打开运行操作菜单' }).click();
-    await page.getByRole('menuitem', { name: '复制', exact: true }).click();
+    await expectRecordedEnd(page);
+    await page.getByRole('button', { name: 'Open run actions menu' }).click();
+    await page.getByRole('menuitem', { name: 'Copy', exact: true }).click();
 
     await expect(page.getByText('无法访问剪贴板。', { exact: true })).toBeVisible();
     expect(clipboardErrors).toEqual([]);
@@ -431,7 +444,7 @@ test.describe('the other copy keys and the Library\'s address', () => {
     const clipboardErrors = clipboardErrorsOf(page);
     await page.goto('/');
     const block = installBlock(page);
-    const copyKey = block.getByRole('button', { name: /^(复制|已复制)$/ });
+    const copyKey = block.getByRole('button', { name: CODE_COPY_KEY, exact: true });
 
     await copyKey.click();
     await expect(block.getByRole('status')).toHaveText(CODE_NOT_COPIED);
@@ -453,7 +466,7 @@ test.describe('the other copy keys and the Library\'s address', () => {
     await clipboardAnswering(page, ['ok']);
     await page.goto('/');
     const block = installBlock(page);
-    await block.getByRole('button', { name: /^(复制|已复制)$/ }).click();
+    await block.getByRole('button', { name: CODE_COPY_KEY, exact: true }).click();
     // The words are for a screen reader; the key itself shows Copied.
     await expect(block.getByRole('status')).toHaveText(CODE_COPIED);
   });
@@ -471,7 +484,7 @@ test.describe('the other copy keys and the Library\'s address', () => {
     await clipboardAnswering(page, ['ok', 'refused']);
     await page.goto('/');
     const block = installBlock(page);
-    const copyKey = block.getByRole('button', { name: /^(复制|已复制)$/ });
+    const copyKey = block.getByRole('button', { name: CODE_COPY_KEY, exact: true });
 
     await copyKey.click();
     await expect(copyKey).toHaveText('已复制');
@@ -536,19 +549,21 @@ test.describe('the other copy keys and the Library\'s address', () => {
   test('a verdict the visitor collapsed stays collapsed when Exit Replay connects the live feed', async ({ page, request }) => {
     const id = await storedSessionId(request);
     await page.goto(`/sim?replay=${encodeURIComponent(id)}&tab=sim`);
-    await expect(page.getByRole('progressbar', { name: '仿真进度，第 2 / 2 回合' })).toBeVisible({ timeout: 30_000 });
+    await expectRecordedEnd(page);
     await dropSavedRun(page, SAVED_RUN_WITH_VERDICT);
     await page.getByRole('button', { name: '收起结论' }).click();
     await expect(page.getByRole('button', { name: '展开结论' })).toBeVisible();
 
     // Exit Replay drops the replay and opens the live feed, a source of its own.
     const liveFeed = page.waitForResponse((response) => new URL(response.url()).pathname === '/events');
-    await page.getByRole('button', { name: '退出回放' }).click();
+    await page.getByRole('button', { name: 'Leave the replay' }).click();
     await liveFeed;
     // The feed's first frame follows its headers; give the page time to take it.
     await page.waitForTimeout(1_000);
-    await expect(page.getByRole('button', { name: '展开结论' })).toBeVisible();
-    await expect(page.getByRole('button', { name: '复制 Markdown 格式结论' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Expand verdict' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Copy verdict as markdown' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Expand verdict' }).click();
+    await expect(page.getByRole('button', { name: 'Copy verdict as markdown' })).toBeVisible();
   });
 
   test('a verdict export answered after a later press leaves what the later press showed', async ({ page }) => {
@@ -570,7 +585,7 @@ test.describe('the other copy keys and the Library\'s address', () => {
     await clipboardAnsweringFirstWriteLast(page);
     await page.goto('/');
     const block = installBlock(page);
-    const copyKey = block.getByRole('button', { name: /^(复制|已复制)$/ });
+    const copyKey = block.getByRole('button', { name: CODE_COPY_KEY, exact: true });
 
     await copyKey.click();
     await copyKey.click();
@@ -624,7 +639,7 @@ for (const size of WIDTHS) {
       await expectLogFilteredToLandingTool(page);
 
       // A second press, from the other toolbox, replaces the first tool's filter with its own.
-      await page.locator('#tab-sim').click();
+      await openTab(page, 'sim');
       await showInEventLog(page, await openSimToolbox(page), WATER);
 
       const log = eventLog(page);
@@ -689,10 +704,10 @@ test.describe('the run actions menu', () => {
     const id = await storedSessionId(request);
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: SERVER });
     await page.goto(`/sim?replay=${encodeURIComponent(id)}&tab=sim`);
-    await expect(page.getByRole('status').filter({ hasText: /^正在回放/i })).toBeVisible();
-    await page.getByRole('button', { name: '打开运行操作菜单' }).click();
-    await page.getByRole('menuitem', { name: /分享可视化链接/ }).click();
-    await expectShareNote(page, id, '链接已复制。');
+    await expect(page.getByRole('status').filter({ hasText: /^Watching a saved run/i })).toBeVisible();
+    await page.getByRole('button', { name: 'Open run actions menu' }).click();
+    await page.getByRole('menuitem', { name: /Share viz link/ }).click();
+    await expectShareNote(page, id, 'Link copied.');
 
     page.once('dialog', dialog => { void dialog.accept(); });
     await page.getByRole('button', { name: '打开运行操作菜单' }).click();
@@ -705,10 +720,10 @@ test.describe('the run actions menu', () => {
     const id = await storedSessionId(request);
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: SERVER });
     await page.goto(`/sim?replay=${encodeURIComponent(id)}&tab=sim`);
-    await expect(page.getByRole('status').filter({ hasText: /^正在回放/i })).toBeVisible();
-    await page.getByRole('button', { name: '打开运行操作菜单' }).click();
-    await page.getByRole('menuitem', { name: /分享可视化链接/ }).click();
-    await expectShareNote(page, id, '链接已复制。');
+    await expect(page.getByRole('status').filter({ hasText: /^Watching a saved run/i })).toBeVisible();
+    await page.getByRole('button', { name: 'Open run actions menu' }).click();
+    await page.getByRole('menuitem', { name: /Share viz link/ }).click();
+    await expectShareNote(page, id, 'Link copied.');
 
     const ownRun = {
       schemaVersion: 3,
@@ -736,19 +751,18 @@ test.describe('the run actions menu', () => {
     const id = await storedSessionId(request);
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: SERVER });
     await page.goto(`/sim?replay=${encodeURIComponent(id)}&tab=sim`);
-    await expect(page.getByRole('status').filter({ hasText: /^正在回放/i })).toBeVisible();
-    await page.getByRole('button', { name: '打开运行操作菜单' }).click();
-    await page.getByRole('menuitem', { name: /分享可视化链接/ }).click();
+    await expect(page.getByRole('status').filter({ hasText: /^Watching a saved run/i })).toBeVisible();
+    await page.getByRole('button', { name: 'Open run actions menu' }).click();
+    await page.getByRole('menuitem', { name: /Share viz link/ }).click();
 
     await expectShareNote(page, id, '链接已复制。');
     await page.screenshot({ path: `${PICTURES}/1440-dark-run-actions-share-link-shown.png` });
     // The note covers none of the top bar's keys.
-    await page.getByRole('button', { name: '运行', exact: true }).click({ trial: true, timeout: 5_000 });
-    await page.getByRole('button', { name: '打开运行操作菜单' }).click({ trial: true, timeout: 5_000 });
+    await page.getByRole('button', { name: 'Open run actions menu' }).click({ trial: true, timeout: 5_000 });
 
     // The note is about this run: once the page leaves the replay, it goes.
-    await page.getByRole('button', { name: '退出回放' }).click();
-    await expect(page.getByRole('status', { name: '分享链接' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Leave the replay' }).click();
+    await expect(page.getByRole('status', { name: 'Share link' })).toHaveCount(0);
 
     // A browser with none of this visitor's storage opens the link and watches the run.
     const other = await browser.newContext({ viewport: { width: 1440, height: 900 } });

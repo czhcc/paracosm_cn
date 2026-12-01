@@ -78,7 +78,7 @@ export function LoadedScenarioCTA({
   const scenario = useScenarioContext();
   // A run waits for the server's scenario, not the fallback the page starts on.
   const disabled = !useScenarioReady() || disabledProp;
-  const [actorCount, setActorCount] = useState<number>(initialActorCount);
+  const [actorCount, setActorCount] = useState<number>(Math.max(2, initialActorCount));
   const [launching, setLaunching] = useState<boolean>(false);
   // Catalog of scenarios available on the server — Mars Genesis +
   // Lunar Outpost ship as builtins, anything compiled-from-seed in
@@ -264,7 +264,7 @@ export function LoadedScenarioCTA({
         <input
           id={sliderId}
           type="range"
-          min={1}
+          min={2}
           max={sliderMax}
           value={actorCount}
           onChange={(e) => setActorCount(parseInt(e.target.value, 10))}

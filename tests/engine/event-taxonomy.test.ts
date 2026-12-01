@@ -11,7 +11,7 @@ test('EventTaxonomy returns render metadata for a known event type', () => {
   const taxonomy = new EventTaxonomy(MARS_EVENT_DEFINITIONS);
   const crisis = taxonomy.get('crisis');
   assert.ok(crisis);
-  assert.equal(crisis!.label, 'Crisis');
+  assert.equal(crisis!.label, '危机');
   assert.ok(crisis!.icon);
   assert.ok(crisis!.color);
 });

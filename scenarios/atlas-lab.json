@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "engineArchetype": "closed_turn_based_settlement",
   "labels": {
+    "summary": "两位实验室负责人决定一款新模型是否已达到发布条件。",
     "name": "阿特拉斯实验室",
     "shortName": "atlas-lab",
     "populationNoun": "researchers",
