@@ -1,5 +1,7 @@
 node_modules/
 dist/
+.idea/
+.retry-stats.json
 docs/api/
 output/
 .superpowers/
