@@ -420,7 +420,7 @@ A named event:
 { "n": "qs_pair_switch", "u": "/sim", "p": { "to": "2" } }
 ```
 
-The body holds exactly `n`, `u` and `p`. `n` is one of the sixteen names below. `u` is the page the event belongs to: the landing page's own events (the four `lp_` names) are sent from `/`, every other one from the dashboard's path, `/sim` or a path under it. `p` holds exactly that event's fields, each a string from the field's list, and `{}` for an event with no fields. The server copies those values and nothing else. Another name, a missing, extra or inherited field, a value off its list, free text, a number, an array or `null` in place of a value, a key other than `n`, `u` and `p`, or a malformed path answers `400`, and nothing is forwarded. An event sent from a page other than its own answers `204`.
+The body holds exactly `n`, `u` and `p`. `n` is one of the eighteen names below. `u` is the page the event belongs to: the landing page's own events (the five `lp_` names) are sent from `/`, every other one from the dashboard's path, `/sim` or a path under it. `p` holds exactly that event's fields, each a string from the field's list, and `{}` for an event with no fields. The server copies those values and nothing else. Another name, a missing, extra or inherited field, a value off its list, free text, a number, an array or `null` in place of a value, a key other than `n`, `u` and `p`, or a malformed path answers `400`, and nothing is forwarded. An event sent from a page other than its own answers `204`.
 
 | Event | Sent when | Fields and their values | Clarity |
 |-------|-----------|-------------------------|---------|
@@ -436,16 +436,20 @@ The body holds exactly `n`, `u` and `p`. `n` is one of the sixteen names below. 
 | `tab_change` | A visitor picks a different section in the header's section row or its More menu; links inside a page that open another section are not counted | `to`: `quickstart`, `sim`, `reports`, `studio`, `viz`, `chat`, `library`, `settings`, `about` | No |
 | `mk_tab` | A visitor chooses the other tab of the Run screen's row, Simulation or Digital twin, by press or by key | `to`: `simulation`, `twin` | No |
 | `mk_start` | An enabled Start takes a press, with `qs_start` | `tab`: `simulation`. `key`: `host`, `own`, `server` | No |
-| `lp_demo_open` | The landing page's Run a what-if key, the header's Run key on the landing page, the replay's link to the demo or its Read the whole scenario link opens `/sim` | `from`: `hero`, `header`, `closing`, `replay`, `replay_scenario`, `size`. `state`: `run_left`, `no_run_left`, `unknown` | Yes |
+| `lp_demo_open` | The landing page's Run a what-if key, the header's Run key on the landing page, the replay's link to the demo or its Read the whole scenario link opens `/sim`, or Run this what-if sends the visitor's own what-if to Quickstart (the text is never in the event) | `from`: `hero`, `header`, `closing`, `replay`, `replay_scenario`, `size`, `whatif`. `state`: `run_left`, `no_run_left`, `unknown` | Yes |
 | `lp_copy` | A press of a copy key on the landing page | `what`: `install`, `example`, `fork`. `result`: `copied`, `refused` | Yes |
 | `lp_replay` | The landing page's saved-run replay starts by itself, is played, paused or stepped, reaches the verdict, or is played again | `action`: `auto_start`, `play`, `pause`, `step`, `end`, `again`. `motion`: `full`, `reduced` | Yes |
 | `lp_look` | The landing page's look switch | `to`: `light`, `dark` | No |
+| `lp_github_open` | The repository opens from the landing page: the header's GitHub key, Star on GitHub on the first screen, or the trust line's link | `from`: `header`, `hero`, `trust` | Yes |
+| `github_open` | The header's GitHub key takes a press in the dashboard | `from`: `header` | No |
 
 The prompt event records one open. `left` is the first written card and `right` the second, including on the narrow switch. Closing, retrying and moving between parts send no additional event.
 
 `size` gives the number of leaders as a range: 2, 3 to 8, 9 to 24, 25 to 100, or 101 to 300.
 
 `mk_tab` records one choice of the other tab on the Run screen. A press of the tab already chosen, a tab the address opens, a tab the page restores and a press while a run starts send none. `mk_start` goes out with each `qs_start`, once a press: `tab` is the Run tab Start was pressed on, and `key` is who pays for the run, the host's keys (`host`), the visitor's own key (`own`) or the keys of the server the dashboard runs on (`server`).
+
+`qs_view` and `qs_no_run_left_view` count the Simulation tab's first screen when it shows. A page opened on Digital twin sends them once Simulation is chosen, and a return to Simulation along the row sends no second one, nor does the first screen a failed compile brings back; leaving Run for another section and coming back counts a new view, `from_tab`.
 
 **What the server forwards**
 

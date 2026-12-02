@@ -12,7 +12,7 @@ const count = (remaining: number): Inputs['rateLimit'] => ({
 });
 const unlimited = { status: 'unlimited' } as const;
 const ownWords = { long: '你的 API 密钥', short: '你的密钥' };
-const serverWords = { long: "服务器的 API 密钥", short: '服务器密钥' };
+const serverWords = { long: '使用自己的 API 密钥', short: '自有密钥' };
 const oneRun = { long: '免费演示：今日还可运行 1 次', short: '免费 1 次' };
 const noRuns = { long: '免费演示：今日次数已用完', short: '免费次数已用完' };
 

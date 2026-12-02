@@ -304,8 +304,9 @@ The arrow keys, Home and End move between the two tabs.
 
 Each tab keeps what you typed in this browser tab while the other is shown,
 through a change of look, Back and a reload. A tab that holds a draft the
-other tab hides shows a dot beside its name. From a press of Start until the
-run opens or fails, both tabs are unavailable.
+other tab hides shows a dot beside its name. From a press of Start or Run
+digital twin until the server opens the run or the launch fails, both tabs are
+unavailable.
 
 Both tabs open their run on **Watch**. Start opens the pair, turn by turn;
 Run digital twin opens the twin's turns as they arrive, then its result. A run
@@ -615,6 +616,9 @@ Commercial, partnership and sponsorship inquiries go to [team@frame.dev](mailto:
 |----------------|--------------------------------------------------------------|
 | Live demo      | [paracosm.agentos.sh/sim](https://paracosm.agentos.sh/sim)   |
 | Landing page   | [paracosm.agentos.sh](https://paracosm.agentos.sh)           |
+| About          | [paracosm.agentos.sh/about](https://paracosm.agentos.sh/about): what Paracosm is, who builds it, how to try it |
+| FAQ            | [paracosm.agentos.sh/faq](https://paracosm.agentos.sh/faq): cost, API keys, data, license and how a run works |
+| Contact        | [paracosm.agentos.sh/contact](https://paracosm.agentos.sh/contact): team@frame.dev, issues and contributions |
 | API docs       | [paracosm.agentos.sh/docs](https://paracosm.agentos.sh/docs) |
 | HTTP API       | [docs/HTTP_API.md](https://github.com/framerslab/paracosm/blob/master/docs/HTTP_API.md) |
 | Cookbook       | [docs/COOKBOOK.md](https://github.com/framerslab/paracosm/blob/master/docs/COOKBOOK.md) |
@@ -638,7 +642,7 @@ Commercial, partnership and sponsorship inquiries go to [team@frame.dev](mailto:
 
 Apache-2.0
 
-The landing page, the dashboard and the API docs load their fonts from the site itself: Inter and JetBrains Mono, in `assets/fonts/`, from the `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono` packages. Both fonts are under the [SIL Open Font License 1.1](https://openfontlicense.org/open-font-license-official-text/); the licence texts are `assets/fonts/LICENSE-Inter.txt` and `assets/fonts/LICENSE-JetBrains-Mono.txt`.
+The landing page, the About, FAQ and Contact pages, the dashboard and the API docs load their fonts from the site itself: Inter and JetBrains Mono, in `assets/fonts/`, from the `@fontsource-variable/inter` and `@fontsource-variable/jetbrains-mono` packages. Both fonts are under the [SIL Open Font License 1.1](https://openfontlicense.org/open-font-license-official-text/); the licence texts are `assets/fonts/LICENSE-Inter.txt` and `assets/fonts/LICENSE-JetBrains-Mono.txt`.
 
 ---
 

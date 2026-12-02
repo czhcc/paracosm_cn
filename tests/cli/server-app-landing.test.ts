@@ -22,6 +22,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { createMarsServer } from '../../src/server/server-app.js';
+import { openSessionStore } from '../../src/server/stores/session.js';
 import { PACKAGE_LINKS } from '../../assets/site-header.js';
 import * as builtInScenarioModule from '../../src/engine/scenarios/index.js';
 import { DEMO_EXECUTION, minutesForTurns, scenarioKeyPersonnel } from '../../src/cli/sim-config.js';
@@ -55,13 +56,15 @@ before(async () => {
   const appDir = mkdtempSync(join(tmpdir(), 'paracosm-landing-'));
   // A copy run from the npm package or a clone, which is not the hosted demo.
   const env = { ...process.env, APP_DIR: appDir, PARACOSM_HOSTED_DEMO: undefined };
-  const server = createMarsServer({ env, runPairSimulations: async () => {} });
+  const sessionStore = openSessionStore(join(appDir, 'data', 'sessions.db'));
+  const server = createMarsServer({ env, sessionStore, runPairSimulations: async () => {}, getDigitalTwinWorld: async () => null });
   server.listen(0);
   await once(server, 'listening');
   const { port } = server.address() as { port: number };
   closeServer = async () => {
     server.close();
     await once(server, 'close');
+    await sessionStore.close();
     rmSync(appDir, { recursive: true, force: true });
   };
   localSite = `http://127.0.0.1:${port}`;
@@ -121,7 +124,7 @@ test('the footer and the get-started section link the API reference, the HTTP AP
   const header = between('<header class="sh-bar"', '</header>');
   assert.match(header, /<a class="sh-key" data-tab="quickstart" data-fold-key="quickstart" href="\/sim" data-lp-demo="header">/);
   assert.match(header, /<button type="button" class="sh-key sh-more" aria-haspopup="menu"/);
-  assert.deepEqual(PACKAGE_LINKS.find((link) => link.label === 'Docs'), { label: 'Docs', href: '/docs', external: false, description: 'The API reference and guides.' });
+  assert.deepEqual(PACKAGE_LINKS.find((link) => link.label === '文档'), { label: '文档', href: '/docs', external: false, description: 'API 参考和使用指南。' });
   const places: Record<string, string> = {
     'the footer': between('<nav class="ft-links"', '</nav>'),
     'the get-started section': section('get-started'),
@@ -188,13 +191,18 @@ test('the scenarios section lists exactly the scenario files in scenarios/, and 
     assert.ok(row, `the scenarios section must carry a row for ${String(draft.id)}`);
     assert.equal(row.people, draft.setup?.defaultPopulation, `${row.name}'s people must be its file's`);
     assert.equal(row.turns, draft.setup?.defaultTurns, `${row.name}'s turns must be its file's`);
-    assert.equal(row.summary, draft.labels?.summary, `${row.name}'s summary must be its file's`);
+    if (draft.labels?.summary) {
+      assert.equal(row.summary, draft.labels.summary, `${row.name}'s summary must be its file's`);
+    } else {
+      assert.ok(row.summary.trim(), `${row.name}'s landing card summarises the local scenario`);
+    }
     const size = section('scenarios').slice(section('scenarios').indexOf(`data-scenario="${String(draft.id)}"`)).match(/<span class="lp-scn-size">([^<]+)<\/span>/)?.[1];
-    assert.match(size ?? '', new RegExp(`^${row.people} [^<]+ \u00b7 ${row.turns} turns$`), `${row.name}'s size line must read its people and turns`);
+    assert.match(size ?? '', new RegExp(`^${row.people} [^<]+ \u00b7 ${row.turns} (?:turns|回合)$`), `${row.name}'s size line must read its people and turns`);
   }
-  assert.ok(section('scenarios').includes('>Start from a scenario</h2>'), 'the section heading must read "Start from a scenario"');
-  assert.ok(section('scenarios').includes(`The engine ships with ${inRepository.length} scenarios`), `the lead must count ${inRepository.length} scenarios`);
-  assert.ok(section('scenarios').includes(`All ${inRepository.length} scenario files on GitHub`), `the link must count ${inRepository.length} files`);
+  assert.ok(section('scenarios').includes('>从预设场景开始</h2>'), 'the section heading must read "Start from a scenario"');
+  assert.ok(section('scenarios').includes(`仓库提供 ${inRepository.length} 个 JSON 场景`), `the lead must count ${inRepository.length} scenarios`);
+  assert.ok(section('scenarios').includes(`在 GitHub 上查看全部 ${inRepository.length} 个场景`), `the link must count ${inRepository.length} files`);
+  assert.ok(section('scenarios').includes(`>或从 ${inRepository.length} 个预设场景中选择</h3>`), `the list's heading must count ${inRepository.length} scenarios`);
   const faqCount = new RegExp(`exports ${exported} scenarios[^.]*?holds ${more} more`, 'g');
   assert.equal(
     [...html.matchAll(faqCount)].length,
@@ -203,6 +211,27 @@ test('the scenarios section lists exactly the scenario files in scenarios/, and 
   );
   const llmsFull = readFileSync(resolve(root, 'src', 'dashboard', 'public', 'llms-full.txt'), 'utf8');
   assert.match(llmsFull, new RegExp(`exports ${exported} scenarios[^.]*?holds ${more} more`), 'llms-full.txt must give the same counts');
+});
+
+test('Bring your own what-if is a form that opens Quickstart with its text, before the scenarios, with no written what-ifs', () => {
+  const scenarios = section('scenarios');
+  const form = scenarios.match(/<form\b[\s\S]*?<\/form>/)?.[0];
+  assert.ok(form, 'the scenarios section must hold the what-if form');
+  // A plain GET to /sim, so it works with scripts off: tab=quickstart, then the prompt, as the address Quickstart reads.
+  assert.match(form, /^<form\b[^>]*\saction="\/sim"/, 'the form must send to /sim');
+  assert.match(form, /^<form\b[^>]*\smethod="get"/, 'the form must send a GET');
+  assert.match(form, /<input type="hidden" name="tab" value="quickstart">/, 'the form must carry tab=quickstart');
+  const field = form.match(/<textarea\b[^>]*>/)?.[0] ?? '';
+  assert.match(field, /\sname="prompt"/, 'the field must send the prompt');
+  assert.match(field, /\sid="lp-own-field"/);
+  // With scripts off nothing else holds the text: 880 characters at up to 9 bytes each fit in 8,000 bytes of the address.
+  assert.match(field, /\smaxlength="880"/, 'with scripts off the field must hold 880 characters at most, so the address fits the server');
+  assert.match(field, /\srequired/, 'with scripts off an empty field must not send');
+  assert.ok(form.indexOf('name="tab"') < form.indexOf('name="prompt"'), 'the address must read tab=quickstart before the prompt');
+  assert.match(form, /<label\b[^>]*\sfor="lp-own-field"[^>]*>场景描述<\/label>/, 'the field must carry its label');
+  assert.match(form, /<button\b[^>]*\stype="submit"[^>]*>[\s\S]*?运行此场景[\s\S]*?<\/button>/, 'the form must carry its key');
+  assert.ok(scenarios.indexOf('<form') < scenarios.indexOf('class="lp-scn-list"'), 'the form must come before the scenario list');
+  assert.doesNotMatch(scenarios, /lp-whatif|prompt=/, 'no written what-if may be left');
 });
 
 test("the landing page's structured data parses and every FAQ entry has an answer", () => {
@@ -291,9 +320,12 @@ async function hostedSite(): Promise<string> {
   hostedDemo ??= (async () => {
     const appDir = mkdtempSync(join(tmpdir(), 'paracosm-hosted-'));
     const env = { ...process.env, APP_DIR: appDir, PARACOSM_HOSTED_DEMO: 'true', PARACOSM_PLATFORM_API: undefined };
+    const sessionStore = openSessionStore(join(appDir, 'data', 'sessions.db'), undefined, { ownerRings: true });
     const server = createMarsServer({
       env,
+      sessionStore,
       runPairSimulations: async () => {},
+      getDigitalTwinWorld: async () => null,
       siteAnalyticsIds: { ga: 'G-UNIT0TEST0', clarity: 'unitconsent' },
     });
     server.listen(0);
@@ -304,6 +336,7 @@ async function hostedSite(): Promise<string> {
       close: async () => {
         server.close();
         await once(server, 'close');
+        await sessionStore.close();
         rmSync(appDir, { recursive: true, force: true });
       },
     };
